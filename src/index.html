@@ -1765,6 +1765,19 @@ function GlobalStyle() {
         transition: background 0.2s ease, color 0.2s ease;
       }
       .ecz-root button, .ecz-root input, .ecz-root select, .ecz-root textarea { font-family: inherit; }
+      /* Açılır listeler: Mac'in yerleşik (kısa, yuvarlak) görünümü yerine
+         diğer kutularla aynı boy ve çerçeve; sağda kendi ok işaretimiz. */
+      .ecz-root select {
+        -webkit-appearance: none; -moz-appearance: none; appearance: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='${encodeURIComponent(C.muted)}' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
+        background-repeat: no-repeat !important;
+        background-position: right 10px center !important;
+        background-size: 12px 12px !important;
+        padding-right: 30px !important;
+        text-overflow: ellipsis;
+      }
+      /* Form içindeki kaydet butonları yanındaki kutularla aynı boyda */
+      .ecz-root form button[type=submit] { min-height: 38px; }
       .ecz-display { font-family: 'Roboto Slab', Georgia, serif; letter-spacing: -0.005em; }
       .ecz-mono { font-family: 'Urbanist', -apple-system, 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums; font-weight: 600; letter-spacing: 0.01em; }
       .navbtn { transition: background 0.15s ease, color 0.15s ease; }
@@ -1894,6 +1907,10 @@ function Field({
 const inputStyle = {
   border: "1px solid var(--ecz-line)",
   borderRadius: 6,
+  /* v1.1.19: tüm kutular (metin, tutar, tarih, açılır liste) aynı yükseklikte */
+  height: 38,
+  boxSizing: "border-box",
+  lineHeight: "20px",
   padding: "8px 10px",
   fontSize: 14,
   fontFamily: "Urbanist, -apple-system, 'Segoe UI', sans-serif",
@@ -3161,7 +3178,7 @@ function HesaplarView({
     /*#__PURE__*/React.createElement(Field, { label: "Açılış Bakiyesi (₺)" },
       /*#__PURE__*/React.createElement(TutarInput, {
         style: inputStyle,
-        placeholder: "0.00",
+        placeholder: "0,00",
         value: form.openingBalance,
         onChange: e => setForm({ ...form, openingBalance: e.target.value })
       })
@@ -3821,7 +3838,7 @@ function GunlukSayim({
     label: "Kasa (₺)"
   }, /*#__PURE__*/React.createElement(TutarInput, {
     style: inputStyle,
-    placeholder: "0.00",
+    placeholder: "0,00",
     value: form.kasa,
     onChange: e => setForm({
       ...form,
@@ -3842,20 +3859,20 @@ function GunlukSayim({
     key: a.id,
     value: a.id
   }, a.name)))), /*#__PURE__*/React.createElement(Field, {
-    label: "Kağıt Para (₺) — sadece sayım"
+    label: "Kağıt Para (₺)"
   }, /*#__PURE__*/React.createElement(TutarInput, {
     style: inputStyle,
-    placeholder: "0.00",
+    placeholder: "0,00",
     value: form.paper,
     onChange: e => setForm({
       ...form,
       paper: e.target.value
     })
   })), /*#__PURE__*/React.createElement(Field, {
-    label: "Bozuk Para (₺) — sadece sayım"
+    label: "Bozuk Para (₺)"
   }, /*#__PURE__*/React.createElement(TutarInput, {
     style: inputStyle,
-    placeholder: "0.00",
+    placeholder: "0,00",
     value: form.coin,
     onChange: e => setForm({
       ...form,
@@ -3865,7 +3882,7 @@ function GunlukSayim({
     label: "POS Tutarı (₺)"
   }, /*#__PURE__*/React.createElement(TutarInput, {
     style: inputStyle,
-    placeholder: "0.00",
+    placeholder: "0,00",
     value: form.pos,
     onChange: e => setForm({
       ...form,
@@ -3875,7 +3892,7 @@ function GunlukSayim({
     label: "Havale/EFT (₺)"
   }, /*#__PURE__*/React.createElement(TutarInput, {
     style: inputStyle,
-    placeholder: "0.00",
+    placeholder: "0,00",
     value: form.eft,
     onChange: e => setForm({
       ...form,
@@ -3896,7 +3913,7 @@ function GunlukSayim({
       fontSize: 12,
       color: C.muted
     }
-  }, "\"Kasa\" tutarı, kaydettiğinde otomatik olarak ", /*#__PURE__*/React.createElement("b", null, accounts.find(a => a.id === form.accountId)?.name), " hesabına gelir olarak işlenecek."), /*#__PURE__*/React.createElement("div", {
+  }, "\"Kasa\" tutarı, kaydettiğinde otomatik olarak ", /*#__PURE__*/React.createElement("b", null, accounts.find(a => a.id === form.accountId)?.name), " hesabına gelir olarak işlenecek. Kağıt ve bozuk para sadece sayım içindir, Kasa'ya ayrıca işlenmez."), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       justifyContent: "space-between",
@@ -4491,7 +4508,7 @@ function GenelGiderler({
     label: "Tutar (₺)"
   }, /*#__PURE__*/React.createElement(TutarInput, {
     style: inputStyle,
-    placeholder: "0.00",
+    placeholder: "0,00",
     value: form.amount,
     onChange: e => setForm({
       ...form,
@@ -5030,7 +5047,7 @@ function GenelGelirler({
     label: "Tutar (₺)"
   }, /*#__PURE__*/React.createElement(TutarInput, {
     style: inputStyle,
-    placeholder: "0.00",
+    placeholder: "0,00",
     value: form.amount,
     onChange: e => setForm({
       ...form,
@@ -5919,12 +5936,12 @@ function CalisanMaaslari({
     React.createElement(Field, { label: "Pozisyon" }, React.createElement("input", { style: inputStyle, placeholder: "Örn. Eczane Teknisyeni", value: empForm.position, onChange: e => setEmpForm({ ...empForm, position: e.target.value }) })),
     React.createElement(Field, { label: "Aylık Net Maaş (₺)" }, React.createElement(TutarInput, { style: inputStyle, value: empForm.salary, onChange: e => setEmpForm({ ...empForm, salary: e.target.value }) })),
     React.createElement(Field, { label: "İşe Başlama Tarihi" },
-      React.createElement(TarihInput, {  style: inputStyle, value: empForm.hireDate, onChange: e => setEmpForm({ ...empForm, hireDate: e.target.value }) }),
-      React.createElement("div", { style: { fontSize: 11, color: C.muted, marginTop: 4 } }, "Sadece kayıt amaçlı — geçmiş aylar için maaş borcu oluşturmaz.")
+      React.createElement(TarihInput, { style: inputStyle, value: empForm.hireDate, onChange: e => setEmpForm({ ...empForm, hireDate: e.target.value }) })
     ),
     React.createElement("div", { style: { display: "flex", alignItems: "flex-end" } },
-      React.createElement("button", { type: "submit", style: btn(C.green, "#fff", { width: "100%", justifyContent: "center" }) }, editingEmpId ? "Güncelle" : "Kaydet")
-    )
+      React.createElement("button", { type: "submit", style: btn(C.green, "#fff", { width: "100%", justifyContent: "center", height: 38 }) }, editingEmpId ? "Güncelle" : "Kaydet")
+    ),
+    React.createElement("div", { style: { gridColumn: "1 / -1", fontSize: 11.5, color: C.muted, marginTop: -4 } }, "İşe başlama tarihi sadece kayıt amaçlı — geçmiş aylar için maaş borcu oluşturmaz.")
   );
 
   /* ---- Sol: çalışan kartları (bu ayın kalanı) ---- */
@@ -7295,11 +7312,11 @@ function PrescriptionsView({
   }, accounts.map(a => /*#__PURE__*/React.createElement("option", {
     key: a.id,
     value: a.id
-  }, a.name, a.bankName ? ` (${a.bankName})` : "")))), /*#__PURE__*/React.createElement("div", {
+  }, a.name, a.bankName ? ` (${a.bankName})` : "")))), ETIKETLER_AKTIF && /*#__PURE__*/React.createElement("div", {
     style: {
       gridColumn: "1 / -1"
     }
-  }, ETIKETLER_AKTIF && /*#__PURE__*/React.createElement(Field, {
+  }, /*#__PURE__*/React.createElement(Field, {
     label: "Etiketler"
   }, /*#__PURE__*/React.createElement(TagPicker, {
     tags: tags,
@@ -9241,7 +9258,7 @@ function IadelerView({
     label: "Tutar (₺) — isteğe bağlı"
   }, /*#__PURE__*/React.createElement(TutarInput, {
     style: inputStyle,
-    placeholder: "0.00",
+    placeholder: "0,00",
     value: form.amount,
     onChange: e => setForm({
       ...form,
