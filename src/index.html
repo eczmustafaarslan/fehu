@@ -12509,9 +12509,10 @@ function App() {
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
-      maxWidth: 1180,
+      /* v0.1.1: üst çubuk pencerenin tam genişliğinde — bölümler en solda, araçlar en sağda */
+      maxWidth: NAV_LISTE_MENU ? "none" : 1180,
       margin: "0 auto",
-      padding: "14px 28px"
+      padding: NAV_LISTE_MENU ? "12px 20px" : "14px 28px"
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
