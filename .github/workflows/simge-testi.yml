@@ -1,0 +1,50 @@
+name: Simge testi (macOS 26)
+
+# Sadece teşhis amaçlı: koyu modda da yeşil kalan macOS 26 simgesini
+# (src-tauri/icons/fehu.icon) Apple'ın actool aracıyla derlemeyi dener ve
+# çıktıyı gösterir. Uygulamayı derlemez, sürüm yayınlamaz.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  actool:
+    runs-on: macos-latest
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v4
+
+      - name: Xcode ve actool bilgisi
+        run: |
+          sw_vers || true
+          xcodebuild -version || true
+          xcode-select -p || true
+          echo "which actool: $(which actool || echo YOK)"
+          xcrun --find actool || true
+          xcrun actool --version || true
+
+      - name: actool (Tauri ile aynı ayarlar)
+        run: |
+          mkdir -p work outA
+          cp -R src-tauri/icons/fehu.icon work/Icon.icon
+          xcrun actool work/Icon.icon --compile outA --output-format human-readable-text --notices --warnings --output-partial-info-plist outA/assetcatalog_generated_info.plist --app-icon Icon --include-all-app-icons --accent-color AccentColor --enable-on-demand-resources NO --development-region en --target-device mac --minimum-deployment-target 26.0 --platform macosx 2>&1 | tee outA/actool.log
+          echo "çıkış kodu: ${PIPESTATUS[0]}"
+          ls -la outA || true
+
+      - name: actool (accent-color olmadan)
+        run: |
+          mkdir -p outB
+          xcrun actool work/Icon.icon --compile outB --output-format human-readable-text --notices --warnings --errors --output-partial-info-plist outB/partial.plist --app-icon Icon --include-all-app-icons --enable-on-demand-resources NO --development-region en --target-device mac --minimum-deployment-target 26.0 --platform macosx 2>&1 | tee outB/actool.log
+          echo "çıkış kodu: ${PIPESTATUS[0]}"
+          ls -la outB || true
+          if [ -f outB/Assets.car ]; then xcrun assetutil --info outB/Assets.car | head -60; fi
+          cat outB/partial.plist || true
+
+      - name: Çıktıları sakla
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simge-testi
+          path: |
+            outA
+            outB
