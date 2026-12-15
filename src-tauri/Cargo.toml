@@ -1,7 +1,7 @@
 [package]
 name = "pharmafin"
 version = "1.0.0"
-description = "pharmafin - Eczane Finans Yönetimi"
+description = "fehu"
 authors = ["pharmafin"]
 license = ""
 repository = ""

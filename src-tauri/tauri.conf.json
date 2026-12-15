@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "fehu — Eczane Finans Yönetimi",
+        "title": "fehu",
         "width": 1280,
         "height": 820,
         "minWidth": 960,
