@@ -1778,6 +1778,17 @@ function GlobalStyle() {
       }
       /* Form içindeki kaydet butonları yanındaki kutularla aynı boyda */
       .ecz-root form button[type=submit] { min-height: 38px; }
+      /* Üst çubuk düğmeleri sadece simge (üzerine gelince açıklama görünür) */
+      .ecz-ust-etiket { display: none; }
+      .ecz-ust-ikon { width: 34px; padding: 0 !important; justify-content: center; flex-shrink: 0; }
+      @media (max-width: 1060px) { .ecz-tarih-pill { display: none; } }
+      /* Bölüm simgeleri: üzerine gelince hemen adı görünsün */
+      .ecz-bolum-ikon:not([aria-current]):hover { background: ${C.paperDark} !important; }
+      .ecz-bolum-ikon[data-ipucu]:hover::after {
+        content: attr(data-ipucu); position: absolute; top: 40px; left: 50%; transform: translateX(-50%);
+        background: ${C.ink}; color: ${C.card}; font-size: 11.5px; font-weight: 600; padding: 5px 9px;
+        border-radius: 6px; white-space: nowrap; z-index: 40; pointer-events: none;
+      }
       .ecz-display { font-family: 'Roboto Slab', Georgia, serif; letter-spacing: -0.005em; }
       .ecz-mono { font-family: 'Urbanist', -apple-system, 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums; font-weight: 600; letter-spacing: 0.01em; }
       .navbtn { transition: background 0.15s ease, color 0.15s ease; }
@@ -2190,6 +2201,10 @@ const ETIKETLER_AKTIF = false;
 /* Kredi Kartları ve Kesintiler de kullanıcı isteğiyle (v1.1.18) gizlendi;
    veriler silinmedi, ileride gerekirse bu bayraklar true yapılarak açılır. */
 const KARTLAR_AKTIF = false;
+/* v1.1.20: bölüm sekmeleri ayrı satırda değil, üst çubukta logonun yanında
+   simge sırası olarak (solda bölümler, sağda araçlar). false yapılırsa eski
+   yatay sekme satırı geri gelir. */
+const NAV_LISTE_MENU = true;
 const KESINTILER_AKTIF = false;
 /* ---------------- ETİKETLER (ortak) ---------------- */
 const TAG_PALETTE = ["#0071E3", "#30A46C", "#FF3B30", "#FF9F0A", "#8E44AD", "#00A3B4", "#D6336C", "#5E6AD2"];
@@ -11006,6 +11021,7 @@ function IzinlerView({
 function App() {
   const [tab, setTab] = useState("panel");
   const [bellOpen, setBellOpen] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [transactions, setTransactions] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -12193,7 +12209,7 @@ function App() {
       color: C.ink,
       onClick: handleSyncConnect
     };
-  }, [syncStatus, handleSyncConnect, handleSyncDisconnect]);
+  }, [syncStatus, handleSyncConnect, handleSyncDisconnect, ACTIVE_THEME]); // tema değişince renkler de güncellensin
   const notifications = useMemo(() => {
     const list = [];
     const todayD = todayStr();
@@ -12405,7 +12421,7 @@ function App() {
   }, {
     key: "tedarikci",
     label: "Tedarikçiler",
-    icon: Users
+    icon: Pill
   }, {
     key: "sgk",
     label: "SGK / Fatura",
@@ -12502,7 +12518,8 @@ function App() {
       display: "flex",
       alignItems: "center",
       justifyContent: "space-between",
-      marginBottom: 12
+      gap: 16,
+      marginBottom: NAV_LISTE_MENU ? 0 : 12
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -12533,7 +12550,25 @@ function App() {
       fontWeight: 600,
       color: C.ink
     }
-  }, "fehu")), /*#__PURE__*/React.createElement("div", {
+  }, "fehu"), NAV_LISTE_MENU && /*#__PURE__*/React.createElement("div", {
+    role: "navigation",
+    "aria-label": "Bölümler",
+    style: { display: "flex", alignItems: "center", gap: 6, marginLeft: 10, paddingLeft: 14, borderLeft: `1px solid ${C.line}` }
+  }, navItems.filter(n => permFor(n.key) !== "gizli").map(({ key, label, icon: Icon }) => {
+    const secili = tab === key;
+    const nokta = notifColorForTab(key);
+    return /*#__PURE__*/React.createElement("button", {
+      key,
+      type: "button",
+      "data-ipucu": label,
+      "aria-label": label,
+      "aria-current": secili ? "page" : undefined,
+      onClick: () => setTab(key),
+      className: "ecz-bolum-ikon",
+      style: { position: "relative", width: 34, height: 34, borderRadius: "50%", border: `1px solid ${secili ? C.ink : C.line}`, background: secili ? C.ink : C.card, color: secili ? C.card : C.ink, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }
+    }, /*#__PURE__*/React.createElement(Icon, { size: 15, strokeWidth: 2 }),
+      nokta && /*#__PURE__*/React.createElement("span", { style: { position: "absolute", top: -1, right: -1, width: 9, height: 9, borderRadius: "50%", background: nokta, border: `2px solid ${C.paper}` } }));
+  }))), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       alignItems: "center",
@@ -12544,6 +12579,7 @@ function App() {
   }, /*#__PURE__*/React.createElement("button", {
     onClick: exportData,
     title: "Verini bir dosyaya yedekle",
+    className: "ecz-ust-ikon",
     style: {
       display: "flex",
       alignItems: "center",
@@ -12560,8 +12596,9 @@ function App() {
     }
   }, /*#__PURE__*/React.createElement(Download, {
     size: 14
-  }), " Yedekle"), /*#__PURE__*/React.createElement("label", {
+  }), /*#__PURE__*/React.createElement("span", { className: "ecz-ust-etiket" }, "Yedekle")), /*#__PURE__*/React.createElement("label", {
     title: "Bir yedek dosyasından verini geri yükle",
+    className: "ecz-ust-ikon",
     style: {
       display: "flex",
       alignItems: "center",
@@ -12578,7 +12615,7 @@ function App() {
     }
   }, /*#__PURE__*/React.createElement(Upload, {
     size: 14
-  }), " Geri Yükle", /*#__PURE__*/React.createElement("input", {
+  }), /*#__PURE__*/React.createElement("span", { className: "ecz-ust-etiket" }, "Geri Yükle"), /*#__PURE__*/React.createElement("input", {
     type: "file",
     accept: "application/json",
     style: {
@@ -12591,6 +12628,7 @@ function App() {
   })), /*#__PURE__*/React.createElement("button", {
     onClick: syncInfo.onClick,
     title: syncInfo.title,
+    className: "ecz-ust-ikon",
     style: {
       display: "flex",
       alignItems: "center",
@@ -12607,9 +12645,10 @@ function App() {
     }
   }, /*#__PURE__*/React.createElement(CloudSync, {
     size: 14
-  }), " ", syncInfo.label), currentUser?.isAdmin && /*#__PURE__*/React.createElement("button", {
+  }), /*#__PURE__*/React.createElement("span", { className: "ecz-ust-etiket" }, syncInfo.label)), currentUser?.isAdmin && /*#__PURE__*/React.createElement("button", {
     onClick: () => setUsersModalOpen(true),
     title: "Kullanıcıları ve izinlerini yönet",
+    className: "ecz-ust-ikon",
     style: {
       display: "flex",
       alignItems: "center",
@@ -12626,9 +12665,10 @@ function App() {
     }
   }, /*#__PURE__*/React.createElement(Users, {
     size: 14
-  }), " Kullanıcılar"), /*#__PURE__*/React.createElement("button", {
+  }), /*#__PURE__*/React.createElement("span", { className: "ecz-ust-etiket" }, "Kullanıcılar")), /*#__PURE__*/React.createElement("button", {
     onClick: lockNow,
-    title: "Ekranı hemen kilitle",
+    title: `${currentUser?.username ? currentUser.username + " — " : ""}Ekranı hemen kilitle`,
+    className: "ecz-ust-ikon",
     style: {
       display: "flex",
       alignItems: "center",
@@ -12645,7 +12685,7 @@ function App() {
     }
   }, /*#__PURE__*/React.createElement(Lock, {
     size: 14
-  }), " ", currentUser?.username || "Kilitle"), /*#__PURE__*/React.createElement("button", {
+  }), /*#__PURE__*/React.createElement("span", { className: "ecz-ust-etiket" }, currentUser?.username || "Kilitle")), /*#__PURE__*/React.createElement("button", {
     onClick: toggleSound,
     title: soundOn ? "Bildirim sesini kapat" : "Bildirim sesini aç",
     style: {
@@ -12853,6 +12893,7 @@ function App() {
       marginTop: 2
     }
   }, navItems.find(x => x.key === n.tab)?.label)))))), /*#__PURE__*/React.createElement("div", {
+    className: "ecz-tarih-pill",
     style: {
       fontSize: 13,
       color: C.muted,
@@ -12864,7 +12905,7 @@ function App() {
     day: "numeric",
     month: "long",
     year: "numeric"
-  })))), /*#__PURE__*/React.createElement("nav", {
+  })))), !NAV_LISTE_MENU && /*#__PURE__*/React.createElement("nav", {
     className: "navscroll",
     style: {
       display: "flex",
