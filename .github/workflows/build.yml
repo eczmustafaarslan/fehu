@@ -59,6 +59,18 @@ jobs:
       - name: Frontend bağımlılıklarını kur
         run: npm ci
 
+      # macOS 26: koyu simge stilinde de yeşil kalan simge (src-tauri/icons/fehu.icon)
+      # Apple'ın actool aracıyla Assets.car'a derlenir; tauri.macos.conf.json bunu
+      # pakete ekler. Eski macOS sürümleri icon.icns'i kullanmaya devam eder.
+      - name: macOS 26 simgesini derle (Assets.car)
+        if: matrix.platform == 'macos-latest'
+        run: |
+          rm -rf "$RUNNER_TEMP/ikon" && mkdir -p "$RUNNER_TEMP/ikon/out"
+          cp -R src-tauri/icons/fehu.icon "$RUNNER_TEMP/ikon/Icon.icon"
+          xcrun actool "$RUNNER_TEMP/ikon/Icon.icon" --compile "$RUNNER_TEMP/ikon/out" --output-format human-readable-text --notices --warnings --errors --output-partial-info-plist "$RUNNER_TEMP/ikon/out/info.plist" --app-icon Icon --include-all-app-icons --enable-on-demand-resources NO --development-region en --target-device mac --minimum-deployment-target 26.0 --platform macosx
+          cp "$RUNNER_TEMP/ikon/out/Assets.car" src-tauri/icons/Assets.car
+          ls -la src-tauri/icons/Assets.car
+
       - name: fehu'yu derle ve sürüme ekle
         uses: tauri-apps/tauri-action@v0
         env:
