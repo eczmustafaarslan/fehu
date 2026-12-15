@@ -59,21 +59,21 @@ jobs:
       - name: Frontend bağımlılıklarını kur
         run: npm ci
 
-      - name: Pharmafin'i derle ve sürüme ekle
+      - name: fehu'yu derle ve sürüme ekle
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.event.inputs.surum || github.ref_name }}
-          releaseName: "Pharmafin ${{ github.event.inputs.surum || github.ref_name }}"
+          releaseName: "fehu ${{ github.event.inputs.surum || github.ref_name }}"
           releaseBody: |
-            Pharmafin masaüstü uygulaması.
+            fehu (eski adıyla pharmafin) masaüstü uygulaması.
 
             - macOS: .dmg dosyasını indirip aç, uygulamayı Applications klasörüne sürükle.
               İlk açılışta "doğrulanamayan geliştirici" uyarısı çıkarsa: uygulama simgesine
               sağ tık > Aç > tekrar Aç. Eğer bunun yerine "uygulama bozuk, çöp kutusuna
               taşınmalı" uyarısı çıkarsa (bazı Mac'lerde olabiliyor), Terminal açıp şunu
-              yapıştırıp Enter'a bas: xattr -cr /Applications/pharmafin.app
+              yapıştırıp Enter'a bas: xattr -cr /Applications/fehu.app
             - Windows: .msi (veya .exe) yükleyiciyi indirip çalıştır. "Windows bilgisayarınızı
               korudu" uyarısı çıkarsa: Daha fazla bilgi > Yine de çalıştır.
           releaseDraft: false
