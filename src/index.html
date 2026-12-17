@@ -575,6 +575,7 @@ const Pill = p => /*#__PURE__*/React.createElement(IconBase, p, /*#__PURE__*/Rea
   x2: "12",
   y2: "15"
 })));
+const Check = p => /*#__PURE__*/React.createElement(IconBase, p, /*#__PURE__*/React.createElement("path", { d: "M20 6 9 17l-5-5" }));
 const X = p => /*#__PURE__*/React.createElement(IconBase, p, /*#__PURE__*/React.createElement("path", {
   d: "M18 6L6 18M6 6l12 12"
 }));
@@ -1005,6 +1006,27 @@ function calisanCari(transactions, empId, bugun) {
   const d2 = Math.min(hes, genel); hes -= d2; genel -= d2;
   avans += genel; // ödenecek maaştan fazla ödenen → avans
   return { odenecek: r2(hes + eld), hesaptan: r2(hes), elden: r2(eld), avans: r2(avans) };
+}
+/* v0.3.2: çalışan özeti — avans ve maaş hesabının dökümü (tüm kayıtlar).
+   Avans hesabı: verilen avans − maaştan kesilen = kalan borç (avans bakiyesi).
+   Maaş hesabı: günü gelen maaş = hesaptan gönderilen + elden verilen + avanstan kesilen + ödenecek. */
+function calisanOzet(transactions, empId, bugun) {
+  const b = bugun || todayStr(), r2 = v => Math.round(v * 100) / 100;
+  let hak = 0, hes = 0, eld = 0, kes = 0;
+  (transactions || []).forEach(t => {
+    if (t.type !== "gider" || t.giderTuru !== "maas" || t.employeeId !== empId || isMaasAvans(t) || t.iptal) return;
+    const hareket = t.maasTuru === "hareket";
+    const dahil = hareket || (t.maasV3 ? String(t.date) <= b : maasDonemOf(t) <= b.slice(0, 7));
+    if (!hareket && dahil) hak += Number(t.amount || 0);
+    (t.payments || []).forEach(p => {
+      const a = Number(p.amount || 0), s = maasOdemeSinifi(t, p, b);
+      if (p.paymentMethod === "mahsup") kes += a;
+      else if (s.od < 0) { if (p.paymentMethod === "elden") eld += a; else hes += a; }
+    });
+  });
+  const c = calisanCari(transactions, empId, b);
+  return { hakEdilen: r2(hak), hesaptan: r2(hes), elden: r2(eld), kesilen: r2(kes),
+    verilenAvans: r2(c.avans + kes), kalanAvans: c.avans, odenecek: c.odenecek };
 }
 /* Kasa/Panel toplamları için: gerçekten para çıkan ödemeler (avanstan düşme
    ve "para çıkmadı" borç kaydı nakit değildir). */
@@ -1842,6 +1864,16 @@ function GlobalStyle() {
         padding-right: 30px !important;
         text-overflow: ellipsis;
       }
+      /* Açılır formların kapatma düğmesi (sağ üst köşe) */
+      .ecz-form-kapat {
+        position: absolute; top: -11px; right: -11px; z-index: 2;
+        width: 26px; height: 26px; border-radius: 50%; padding: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: ${C.card}; color: ${C.muted}; border: 1px solid var(--ecz-line);
+        box-shadow: 0 1px 3px rgba(0,0,0,0.12); cursor: pointer;
+      }
+      .ecz-form-kapat:hover { background: ${C.red}; color: #fff; border-color: ${C.red}; }
+      .ecz-form-kapat:focus-visible { outline: 2px solid ${C.accent}; outline-offset: 2px; }
       /* Form içindeki kaydet butonları yanındaki kutularla aynı boyda */
       .ecz-root form button[type=submit] { min-height: 38px; }
       /* Üst çubuk düğmeleri sadece simge (üzerine gelince açıklama görünür) */
@@ -1948,6 +1980,26 @@ function EmptyState({
       fontSize: 14
     }
   }, text);
+}
+/* Açılır formlar: sağ üstte kapatma (✕) düğmesi; Esc tuşu da en son açılan formu kapatır. */
+function KapatX({ onClick, title }) {
+  return React.createElement("button", { type: "button", className: "ecz-form-kapat", "aria-label": title || "Kapat", title: (title || "Kapat") + " (Esc)", onClick }, React.createElement(X, { size: 14 }));
+}
+function KForm({ onKapat, style, children, ...rest }) {
+  return React.createElement("form", { ...rest, style: { ...(style || {}), position: "relative" } },
+    onKapat ? React.createElement("button", { type: "button", className: "ecz-form-kapat", "aria-label": "Formu kapat", title: "Kapat (Esc)", onClick: onKapat }, React.createElement(X, { size: 14 })) : null,
+    children);
+}
+if (typeof window !== "undefined" && !window.__eczEscKapat) {
+  window.__eczEscKapat = true;
+  window.addEventListener("keydown", e => {
+    if (e.key !== "Escape" || e.__eczTarih || e.defaultPrevented) return;
+    const hepsi = Array.from(document.querySelectorAll(".ecz-form-kapat, [data-esc-kapat]")).filter(b => b.getClientRects().length > 0);
+    if (!hepsi.length) return;
+    const ak = document.activeElement;
+    const icinde = hepsi.filter(b => b.parentElement && ak && b.parentElement.contains(ak));
+    (icinde[icinde.length - 1] || hepsi[hepsi.length - 1]).click();
+  });
 }
 function Field({
   label,
@@ -2142,7 +2194,7 @@ function TarihInput({ value, onChange, style, disabled, min, max, required, plac
       if (popRef.current && popRef.current.contains(e.target)) return;
       setOpen(false);
     };
-    const esc = e => { if (e.key === "Escape") setOpen(false); };
+    const esc = e => { if (e.key === "Escape") { e.__eczTarih = true; setOpen(false); } };
     const yeniden = () => yerlestir();
     document.addEventListener("mousedown", kapat);
     document.addEventListener("keydown", esc);
@@ -2356,7 +2408,7 @@ function TagPickerIc({
         color: active ? t.color : C.muted
       }
     }, t.name);
-  }), creating ? /*#__PURE__*/React.createElement("form", {
+  }), creating ? /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setCreating(false); setName(""); },
     onSubmit: submitCreate,
     style: {
       display: "flex",
@@ -3119,7 +3171,7 @@ function HesaplarView({
     boxShadow: "0 1px 2px rgba(20,20,16,0.03), 0 10px 26px rgba(20,20,16,0.06)"
   });
 
-  const txFormPanel = /*#__PURE__*/React.createElement("form", {
+  const txFormPanel = /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpenTxForm(false); setEditingTxId(null); },
     onSubmit: submitTx,
     className: "fadein",
     style: { display: "flex", flexDirection: "column", gap: 10, marginBottom: 16, background: C.paper, borderRadius: 12, padding: 14, border: `1px solid ${C.line}` }
@@ -3164,7 +3216,7 @@ function HesaplarView({
     })
   );
 
-  const transferFormPanel = /*#__PURE__*/React.createElement("form", {
+  const transferFormPanel = /*#__PURE__*/React.createElement(KForm, { onKapat: () => setOpenTransfer(false),
     onSubmit: submitTransfer,
     className: "fadein",
     style: { background: C.paper, borderRadius: 12, padding: 14, display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12, border: `1px solid ${C.line}`, marginBottom: 16 }
@@ -3222,7 +3274,7 @@ function HesaplarView({
     )
   );
 
-  const accountFormPanel = /*#__PURE__*/React.createElement("form", {
+  const accountFormPanel = /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpen(false); setEditingId(null); },
     onSubmit: submitAccount,
     className: "fadein",
     style: { background: C.paper, borderRadius: 12, padding: 14, display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12, border: `1px solid ${C.line}`, marginBottom: 16 }
@@ -3382,6 +3434,7 @@ function HesaplarView({
           }, /*#__PURE__*/React.createElement("span", null, "Banka Mutabakatları ", /*#__PURE__*/React.createElement("span", { style: { fontSize: 9.5, fontWeight: 700, background: C.amberSoft, color: C.amber, padding: "2px 7px", borderRadius: 20, marginLeft: 6 } }, "yakında"))),
           /*#__PURE__*/React.createElement("button", {
             onClick: () => setOtherMenuOpen(o => !o),
+            "data-esc-kapat": otherMenuOpen ? "1" : undefined,
             style: sideBtnStyle(false)
           }, "Diğer Hesap İşlemleri", /*#__PURE__*/React.createElement(MoreVertical, { size: 14 })),
           otherMenuOpen && /*#__PURE__*/React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6, paddingLeft: 4 } },
@@ -3892,7 +3945,7 @@ function GunlukSayim({
     size: 15
   }) : /*#__PURE__*/React.createElement(Plus, {
     size: 15
-  }), " ", open ? "Kapat" : "Günlük Sayım Ekle")), open && /*#__PURE__*/React.createElement("form", {
+  }), " ", open ? "Kapat" : "Günlük Sayım Ekle")), open && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpen(false); setEditingId(null); },
     onSubmit: submit,
     className: "fadein",
     style: {
@@ -4287,7 +4340,7 @@ function PaymentStatusCell({ t, isExpanded, onToggle, mahsup = 0 }) {
     mahsup > 0 && /*#__PURE__*/React.createElement("span", { className: "ecz-mono", style: { fontSize: 10.5, color: C.muted } }, "Avanstan düşülen: ", fmt(mahsup))
   );
 }
-function PaymentHistoryDetail({ t, editTx, accounts, colSpan, mahsup = 0 }) {
+function PaymentHistoryDetail({ t, editTx, accounts, colSpan, mahsup = 0, onKapat }) {
   const kalanEff = () => Math.max(0, kalanOf(t) - mahsup);
   const [payForm, setPayForm] = useState({
     date: todayStr(),
@@ -4322,7 +4375,8 @@ function PaymentHistoryDetail({ t, editTx, accounts, colSpan, mahsup = 0 }) {
   const kalan = kalanEff();
   return /*#__PURE__*/React.createElement("tr", null,
     /*#__PURE__*/React.createElement("td", { colSpan: colSpan, style: { padding: "4px 16px 16px", background: C.paper } },
-      /*#__PURE__*/React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 10 } },
+      /*#__PURE__*/React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 10, position: "relative", paddingTop: onKapat ? 14 : 0 } },
+        onKapat ? React.createElement(KapatX, { onClick: onKapat, title: "Ödeme ayrıntısını kapat" }) : null,
         mahsup > 0 && /*#__PURE__*/React.createElement("div", { style: { fontSize: 12.5, color: C.muted, padding: "6px 0", borderBottom: `1px solid ${C.paperDark}` } },
           "Avans / ara ödemelerden düşülen: ", /*#__PURE__*/React.createElement("b", { className: "ecz-mono", style: { color: C.ink } }, fmt(mahsup)),
           " (parası avans verilirken hesaptan çıktı, burada tekrar düşülmez)"),
@@ -4540,7 +4594,7 @@ function GenelGiderler({
     size: 15
   }) : /*#__PURE__*/React.createElement(Plus, {
     size: 15
-  }), " ", open ? "Kapat" : "Gider Ekle")), open && /*#__PURE__*/React.createElement("form", {
+  }), " ", open ? "Kapat" : "Gider Ekle")), open && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpen(false); setEditingId(null); },
     onSubmit: submit,
     className: "fadein",
     style: {
@@ -4901,6 +4955,7 @@ function GenelGiderler({
   }, /*#__PURE__*/React.createElement(Trash2, {
     size: 14
   }))))), expandedId === t.id && /*#__PURE__*/React.createElement(PaymentHistoryDetail, {
+    onKapat: () => setExpandedId(null),
     t: t,
     editTx: editTx,
     accounts: accounts,
@@ -5079,7 +5134,7 @@ function GenelGelirler({
     size: 15
   }) : /*#__PURE__*/React.createElement(Plus, {
     size: 15
-  }), " ", open ? "Kapat" : "Gelir Ekle")), open && /*#__PURE__*/React.createElement("form", {
+  }), " ", open ? "Kapat" : "Gelir Ekle")), open && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpen(false); setEditingId(null); },
     onSubmit: submit,
     className: "fadein",
     style: {
@@ -5440,6 +5495,7 @@ function GenelGelirler({
   }, /*#__PURE__*/React.createElement(Trash2, {
     size: 14
   }))))), expandedId === t.id && /*#__PURE__*/React.createElement(PaymentHistoryDetail, {
+    onKapat: () => setExpandedId(null),
     t: t,
     editTx: editTx,
     accounts: accounts,
@@ -5718,6 +5774,7 @@ function CalisanMaaslari({
   const [activeEmp, setActiveEmp] = useState(null);
   const [month, setMonth] = useState(thisMonth);
   const [panel, setPanel] = useState(null); // "odeme" | "prim" | "tutar" | null
+  const [cariDuz, setCariDuz] = useState(null); // v0.4: hesap hareketlerinde düzenlenen satır
   const defaultAccId = accounts[0]?.id || "";
   const [payForm, setPayForm] = useState({ date: todayStr(), amount: "", paymentMethod: "hesaptan", accountId: defaultAccId });
   const [primForm, setPrimForm] = useState({ aciklama: "", tutar: "" });
@@ -6125,7 +6182,7 @@ function CalisanMaaslari({
       style: btn(C.accent, "#fff")
     }, openEmp ? React.createElement(X, { size: 15 }) : React.createElement(Plus, { size: 15 }), " ", openEmp ? "Kapat" : "Çalışan Ekle")
   );
-  const empFormEl = !openEmp ? null : React.createElement("form", {
+  const empFormEl = !openEmp ? null : React.createElement(KForm, { onKapat: () => { setOpenEmp(false); setEditingEmpId(null); },
     onSubmit: submitEmp,
     className: "fadein",
     style: { ...cardStyle, display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12 }
@@ -6259,7 +6316,7 @@ function CalisanMaaslari({
       ana && anaOdenen === 0 ? React.createElement("button", { type: "button", onClick: toggleIptal, title: "Ücretsiz izin vb. — bu ay maaş ödenmeyecekse", style: { ...ghostBtn(), color: C.muted, marginLeft: "auto" } }, "Bu ay maaş yok") : null
     );
 
-  const odemeFormEl = panel !== "odeme" ? null : React.createElement("form", {
+  const odemeFormEl = panel !== "odeme" ? null : React.createElement(KForm, { onKapat: () => setPanel(null),
     onSubmit: submitOdeme,
     className: "fadein",
     style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 10, marginTop: 12, background: C.paper, borderRadius: 10, padding: 12, alignItems: "end" }
@@ -6279,7 +6336,7 @@ function CalisanMaaslari({
       ? "Çalışanın eczaneye olan borcu bu ayın maaşından kesilir: maaş bu tutar kadar ödenmiş sayılır, Kasa/Banka'dan para çıkmaz."
       : "Ara ödeme de son ödeme de buradan girilir; tutar bu ayın kalanından düşülür.")
   );
-  const primFormEl = panel !== "prim" ? null : React.createElement("form", {
+  const primFormEl = panel !== "prim" ? null : React.createElement(KForm, { onKapat: () => setPanel(null),
     onSubmit: submitPrim,
     className: "fadein",
     style: { display: "grid", gridTemplateColumns: "2fr 1fr auto", gap: 10, marginTop: 12, background: C.paper, borderRadius: 10, padding: 12, alignItems: "end" }
@@ -6312,7 +6369,7 @@ function CalisanMaaslari({
       ) : amt > 0 ? React.createElement("div", { style: { fontSize: 12.5, color: C.red } }, "Bu tutar önümüzdeki ayların maaşından büyük.")
       : React.createElement("div", { style: { fontSize: 12, color: C.muted } },
           toplamKalan > 0.001 ? "Avans belli bir aya bağlanmaz; çalışanın toplam kalan maaşından düşülür (önce en eski ödenmemiş ay)." : "Bu aya kadarki maaşların hepsi ödenmiş; avans sonraki maaşlardan düşülür.");
-    return React.createElement("form", {
+    return React.createElement(KForm, { onKapat: () => setPanel(null),
       onSubmit: submitAvans,
       className: "fadein",
       style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10, marginTop: 12, background: C.amberSoft, borderRadius: 10, padding: 12, alignItems: "end" }
@@ -6395,7 +6452,7 @@ function CalisanMaaslari({
       React.createElement("div", { style: { fontSize: 11.5, color: C.muted, marginTop: 10 } }, "Bakiye “ödenecek” ise çalışana borçlusun; “avans” ise çalışana fazladan verilmiş, sonraki maaştan düşülecek tutar. Maaş, ait olduğu ayın 1'inde hak ediş olarak yazılır.")
     );
   })();
-  const tutarFormEl = panel !== "tutar" ? null : React.createElement("form", {
+  const tutarFormEl = panel !== "tutar" ? null : React.createElement(KForm, { onKapat: () => setPanel(null),
     onSubmit: submitTutar,
     className: "fadein",
     style: { display: "grid", gridTemplateColumns: "1fr auto", gap: 10, marginTop: 12, background: C.paper, borderRadius: 10, padding: 12, alignItems: "end" }
@@ -6640,8 +6697,10 @@ function CalisanMaaslari({
     });
   };
   const cariAc = p => {
+    setCariDuz(null);
+    if (panel === p) { setPanel(null); return; } // aynı düğme formu kapatır
     if (p === "codeme") return odemeAc(null);
-    setPanel(panel === p ? null : p);
+    setPanel(p);
     if (p === "cavans") setAvansForm({ date: bugunStr, amount: "", paymentMethod: avansForm.paymentMethod === "borc" ? "elden" : avansForm.paymentMethod || "elden", accountId: avansForm.accountId || ilkHesap, aciklama: "" });
     if (p === "cprim") setPrimForm({ aciklama: "", tutar: "", tarih: bugunStr });
     if (p === "cmaas") maasFormAc(null);
@@ -6702,6 +6761,30 @@ function CalisanMaaslari({
       React.createElement("div", { style: { fontSize: 12.5, color: C.muted, marginTop: 4 } }, alt), ek || null);
     const mini = (etiket, deger, renk) => React.createElement("span", { style: { display: "inline-flex", gap: 6, alignItems: "baseline", fontSize: 12.5 } }, React.createElement("span", { style: { color: C.muted } }, etiket), React.createElement("b", { className: "ecz-mono", style: { color: renk } }, fmt(deger)));
     const dusulebilir = Math.min(oz.elden, Math.max(0, oz.avans));
+    const ozet = calisanOzet(transactions, activeEmpObj.id, bugunStr);
+    const ozHucre = (etiket, deger, renk, isaret) => React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8 } },
+      isaret ? React.createElement("span", { className: "ecz-mono", style: { color: C.muted, fontSize: 15, width: 12, textAlign: "center" } }, isaret) : null,
+      React.createElement("div", null,
+        React.createElement("div", { style: { fontSize: 11.5, color: C.muted } }, etiket),
+        React.createElement("div", { className: "ecz-mono", style: { fontSize: 15, fontWeight: 700, color: renk || C.ink } }, fmt(deger))));
+    const ozSatir = (baslik, hucreler, not) => React.createElement("div", { className: "ecz-ozet-satir", style: { padding: "10px 0" } },
+      React.createElement("div", { style: { fontSize: 11.5, fontWeight: 600, color: C.muted, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 6 } }, baslik),
+      React.createElement("div", { style: { display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-end" } }, ...hucreler),
+      not ? React.createElement("div", { style: { fontSize: 12, color: C.muted, marginTop: 6 } }, not) : null);
+    const ozetVar = ozet.verilenAvans > 0.001 || ozet.hakEdilen > 0.001;
+    const ozetEl = !ozetVar ? null : React.createElement("div", { style: { marginTop: 12, background: C.paper, borderRadius: 14, padding: "4px 16px 6px" } },
+      React.createElement("style", null, `.ecz-ozet-satir + .ecz-ozet-satir { border-top: 1px solid ${C.line}; }`),
+      ozet.verilenAvans > 0.001 || ozet.kesilen > 0.001 ? ozSatir("Avans hesabı", [
+        ozHucre("Alınan avans", ozet.verilenAvans, C.amber),
+        ozHucre("Maaştan kesilen", ozet.kesilen, C.accent, "−"),
+        ozHucre(ozet.kalanAvans < -0.001 ? "Fazla kesilen" : "Kalan borç", Math.abs(ozet.kalanAvans), ozet.kalanAvans > 0.001 ? C.amber : ozet.kalanAvans < -0.001 ? C.red : C.green, "=")]) : null,
+      ozet.hakEdilen > 0.001 ? ozSatir("Maaş hesabı", [
+        ozHucre("Hak edilen maaş", ozet.hakEdilen, C.ink),
+        ozHucre("Hesaptan gönderilen", ozet.hesaptan, C.green, "="),
+        ozet.elden > 0.001 ? ozHucre("Elden verilen", ozet.elden, C.amber, "+") : null,
+        ozHucre("Avanstan kesilen", ozet.kesilen, C.accent, "+"),
+        oz.odenecek > 0.001 ? ozHucre("Ödenecek", oz.odenecek, C.red, "+") : null].filter(Boolean),
+        ozet.verilenAvans > 0.001 && ozet.hesaptan > 0.001 ? `Avans verilmiş olsa da hesaptan gönderilen ${fmt(ozet.hesaptan)} maaşın bir parçasıdır; avans borcunu artırmaz, azaltmaz.` : null) : null);
     const bakiyeKart = React.createElement("div", null,
       React.createElement("div", { style: { display: "flex", gap: 12, flexWrap: "wrap" } },
         kart("Ödenecek maaş", oz.odenecek, oz.odenecek > 0.001 ? C.ink : C.green, oz.odenecek > 0.001 ? "çalışana ödenecek" : "ödenecek maaş yok",
@@ -6712,7 +6795,8 @@ function CalisanMaaslari({
           oz.avans > 0.001 ? "çalışana verilen avans — çalışanın sana borcu" : oz.avans < -0.001 ? "kayıtlı avanstan fazla düşülmüş" : "avans yok")),
       dusulebilir > 0.001 ? React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 10, background: C.amberSoft, borderRadius: 10, padding: "10px 14px", fontSize: 13 } },
         React.createElement("span", null, "Elden ödenecek ", React.createElement("b", { className: "ecz-mono" }, fmt(oz.elden)), " maaşın ", React.createElement("b", { className: "ecz-mono" }, fmt(dusulebilir)), " kadarı avanstan düşülebilir (çalışan cebinden ödedi)."),
-        React.createElement("button", { type: "button", onClick: eldenAvanstanDus, style: btn(C.amber, "#fff") }, "Avanstan düş")) : null);
+        React.createElement("button", { type: "button", onClick: eldenAvanstanDus, style: btn(C.amber, "#fff") }, "Avanstan düş")) : null,
+      ozetEl);
 
     const gunu = d => `her ayın ${Number(String(d).slice(8, 10))}. günü`;
     const sureMetni = sb => `${fmtDate(sb.baslangic)} – ${sb.bitis ? fmtDate(sb.bitis) : "süresiz"}`;
@@ -6736,7 +6820,7 @@ function CalisanMaaslari({
       React.createElement("button", { type: "button", onClick: () => cariAc("cavans"), style: ghostBtn({ color: C.amber, borderColor: C.amber }) }, "Avans / Borç"),
       React.createElement("button", { type: "button", onClick: () => cariAc("cprim"), style: ghostBtn() }, "Prim Ekle"));
 
-    const formKutu = (onSubmit, bg, children) => React.createElement("form", { onSubmit, className: "fadein", style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 10, marginTop: 12, background: bg, borderRadius: 10, padding: 12, alignItems: "end" } }, ...children);
+    const formKutu = (onSubmit, bg, children) => React.createElement(KForm, { onKapat: () => setPanel(null), onSubmit, className: "fadein", style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 10, marginTop: 12, background: bg, borderRadius: 10, padding: 12, alignItems: "end" } }, ...children);
     const hesapSec = (value, onChange, key) => React.createElement(Field, { key: key || "h", label: "Hesap" }, accounts.length === 0 ? React.createElement("div", { style: { fontSize: 12, color: C.muted } }, "Önce bir hesap ekle.") : React.createElement("select", { style: inputStyle, value, onChange: e => onChange(e.target.value) }, accounts.map(a => React.createElement("option", { key: a.id, value: a.id }, a.name, a.bankName ? ` (${a.bankName})` : ""))));
     const notEl = (txt, renk) => React.createElement("div", { key: "not", style: { gridColumn: "1 / -1", fontSize: 12, color: renk || C.muted } }, txt);
     const kutucuk = (label, checked, onChange, key) => React.createElement("label", { key, style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: C.ink, cursor: "pointer", height: 38 } },
@@ -6810,36 +6894,198 @@ function CalisanMaaslari({
     }
 
     const rows = cariHareketleri;
-    const tutarRenk = r => r.tur === "Maaş" || r.tur === "Prim" ? C.ink : r.tur === "Avans" ? C.amber : r.tur === "Avanstan düşüldü" ? C.accent : C.green;
-    const bHucre = (b, pozEtiket, negEtiket, pozRenk) => React.createElement("span", { className: "ecz-mono", style: { fontWeight: 600, color: b > 0.001 ? pozRenk : b < -0.001 ? C.red : C.muted, whiteSpace: "nowrap" } }, fmt(Math.abs(b)),
-      Math.abs(b) > 0.001 ? React.createElement("span", { style: { fontSize: 10.5, fontWeight: 600, color: C.muted, marginLeft: 5, fontFamily: "Urbanist, -apple-system, 'Segoe UI', sans-serif" } }, b > 0 ? pozEtiket : negEtiket) : null);
-    const th = h => React.createElement("th", { key: h || "x", style: { padding: "8px 10px", fontSize: 11, textTransform: "uppercase", letterSpacing: "0.04em", color: C.muted, fontWeight: 600, textAlign: ["Tutar", "Ödenecek maaş", "Avans"].includes(h) ? "right" : "left", whiteSpace: "nowrap" } }, h);
-    const td = (c, right, extra) => React.createElement("td", { style: { padding: "8px 10px", textAlign: right ? "right" : "left", verticalAlign: "top", ...(extra || {}) } }, c);
-    const durumPill = r => {
-      if (!r.durum) return null;
-      const st = r.durum === "odendi" ? { l: "Ödendi", bg: C.greenSoft, fg: C.green } : r.durum === "kismi" ? { l: `Kısmi · ${fmt(r.kalan)} kaldı`, bg: C.amberSoft, fg: C.amber } : { l: "Ödenecek", bg: C.redSoft, fg: C.red };
-      return React.createElement("span", { style: { marginLeft: 8, fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 20, background: st.bg, color: st.fg, whiteSpace: "nowrap" } }, st.l);
-    };
     const kucukBtn = (label, renk, onClick) => React.createElement("button", { type: "button", onClick, style: { border: "none", background: renk, color: "#fff", borderRadius: 6, padding: "3px 9px", fontSize: 11.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" } }, label);
+    /* ---- v0.4: Hesap hareketleri — aylara göre gruplu, satırdan düzenlenir ---- */
+    const ayK = d => String(d || "").slice(0, 7);
+    const aylar = new Map();
+    const ayAl = m => { if (!aylar.has(m)) aylar.set(m, { m, maaslar: [], primler: [], avanslar: [], diger: [] }); return aylar.get(m); };
+    empKayitlari.forEach(t => {
+      if (t.iptal) return;
+      const hareket = t.maasTuru === "hareket";
+      const dahil = hakDahil(t);
+      if (!hareket && dahil) {
+        const mt = Number(t.maasTutari ?? Number(t.amount || 0) - primToplamOf(t));
+        const tarih = t.maasV3 ? String(t.date) : `${maasDonemOf(t)}-01`;
+        if (mt > 0) ayAl(ayK(tarih)).maaslar.push({ t, tarih, mt, kalan: kalanOf(t), odemeler: (t.payments || []).map(x => ({ x, s: maasOdemeSinifi(t, x, bugunStr) })) });
+      }
+      if (dahil) (t.primler || []).forEach(pr => ayAl(ayK(pr.tarih || t.date)).primler.push({ t, pr }));
+      if (hareket || !dahil) (t.payments || []).forEach(x => {
+        const s = maasOdemeSinifi(t, x, bugunStr);
+        (s.av > 0 ? ayAl(ayK(x.date)).avanslar : ayAl(ayK(x.date)).diger).push({ t, x, s });
+      });
+    });
+    const ayListesi = [...aylar.values()].filter(a => a.m).sort((a, b) => b.m.localeCompare(a.m));
+    const aySonu = m => { const r = rows.find(r => String(r.date) <= `${m}-31`); return r ? { od: r.bOd, av: r.bAv } : { od: 0, av: 0 }; };
+    const kisaTarih = d => new Date(d).toLocaleDateString("tr-TR", { day: "numeric", month: "short" });
+    const hesapAdi = x => x.accountName || (accounts.find(a => a.id === x.accountId) || {}).name || "";
+
+    // ---- düzenleme ----
+    const duzAc = d => { setCariDuz(d); setPanel(null); };
+    const odemeDuzForm = x => ({ id: String(x.id), date: String(x.date || bugunStr), amount: String(r2(Number(x.amount || 0))), paymentMethod: x.borcKaydi ? "borc" : x.paymentMethod || "hesaptan", accountId: x.accountId || ilkHesap, aciklama: x.aciklama && x.aciklama !== "Avanstan düşüldü" ? x.aciklama : "" });
+    const odemeUygula = (p, o) => {
+      const y = o.paymentMethod === "borc" ? "elden" : o.paymentMethod;
+      const acc = y === "hesaptan" ? accounts.find(a => a.id === o.accountId) : null;
+      const yeni = { ...p, date: o.date || p.date, amount: r2(Number(o.amount)), paymentMethod: y, accountId: acc ? acc.id : null, accountName: acc ? acc.bankName || acc.name : null };
+      if (o.paymentMethod === "borc") yeni.borcKaydi = true; else delete yeni.borcKaydi;
+      const not = String(o.aciklama || "").trim();
+      if (not) yeni.aciklama = not; else if (y === "mahsup") yeni.aciklama = "Avanstan düşüldü"; else delete yeni.aciklama;
+      return yeni;
+    };
+    const odemeHatasi = o => !(Number(o.amount) > 0) ? "Tutar sıfırdan büyük olmalı." : o.paymentMethod === "hesaptan" && !o.accountId ? "Hesaptan ödemede hesap seçmelisin." : !o.date ? "Tarih boş olamaz." : null;
+    const duzKaydet = e => {
+      e.preventDefault();
+      const d = cariDuz; if (!d) return;
+      const t = empKayitlari.find(x => x.id === d.recId); if (!t) { setCariDuz(null); return; }
+      if (d.tip === "maas") {
+        const tutar = r2(Number(d.tutar));
+        if (!(tutar > 0)) { alert("Maaş tutarı sıfırdan büyük olmalı."); return; }
+        for (const o of d.odemeler) { const h = odemeHatasi(o); if (h) { alert(h); return; } }
+        const odenen = r2(d.odemeler.reduce((a, o) => a + Number(o.amount || 0), 0));
+        if (odenen > tutar + 0.001 && !window.confirm(`Ödemeler toplamı (${fmt(odenen)}) maaştan (${fmt(tutar)}) fazla. Fazla kısım (${fmt(r2(odenen - tutar))}) avans sayılır. Devam edilsin mi?`)) return;
+        const kalanIds = new Set(d.odemeler.map(o => o.id));
+        const payments = (t.payments || []).filter(p => kalanIds.has(String(p.id))).map(p => odemeUygula(p, d.odemeler.find(o => o.id === String(p.id))));
+        const silinen = (t.payments || []).filter(p => !kalanIds.has(String(p.id))).map(p => String(p.id));
+        const ad = String(d.ad || "").trim() || t.maasAdi || "Maaş";
+        const patch = { maasTutari: tutar, amount: r2(tutar + primToplamOf(t)), payments };
+        if (silinen.length) patch.silinenOdemeler = [...new Set([...(t.silinenOdemeler || []), ...silinen])];
+        if (Array.isArray(t.kalemler) && t.kalemler.length === 1) patch.kalemler = [{ ...t.kalemler[0], tutar, ...(t.maasV3 ? { ad } : {}) }];
+        if (t.maasV3) {
+          const tarih = d.tarih || String(t.date);
+          Object.assign(patch, { date: tarih, dueDate: tarih, donem: ayK(tarih), maasAdi: ad, description: `${activeEmpObj.name || ""} — ${ad}` });
+          // Tekrarlanan maaş başka aya taşındıysa o ay için ikinci kez açılmasın.
+          if (t.sablonId && ayK(tarih) !== ayK(t.date)) editEmployee(activeEmp, { maasSablonlari: sablonlar.map(x => x.id === t.sablonId ? { ...x, atlanan: [...new Set([...(x.atlanan || []), ayK(tarih)])] } : x) });
+        }
+        editTx(t.id, patch);
+      } else if (d.tip === "odeme") {
+        const h = odemeHatasi(d.o); if (h) { alert(h); return; }
+        const payments = (t.payments || []).map(p => String(p.id) === d.o.id ? odemeUygula(p, d.o) : p);
+        const patch = { payments };
+        if (t.maasTuru === "hareket" && payments.length === 1 && !(t.primler || []).length) Object.assign(patch, { date: d.o.date, dueDate: d.o.date, donem: ayK(d.o.date) });
+        editTx(t.id, patch);
+      } else if (d.tip === "prim") {
+        const tutar = r2(Number(d.tutar));
+        if (!(tutar > 0)) { alert("Prim tutarı sıfırdan büyük olmalı."); return; }
+        const primler = (t.primler || []).map(p => String(p.id) === d.primId ? { ...p, tarih: d.tarih || p.tarih, aciklama: String(d.aciklama || "").trim() || "Prim", tutar } : p);
+        const patch = { primler, amount: r2(Number(t.maasTutari ?? 0) + primler.reduce((a, x) => a + Number(x.tutar || 0), 0)) };
+        if (t.maasTuru === "hareket" && primler.length === 1 && !(t.payments || []).length) Object.assign(patch, { date: d.tarih, dueDate: d.tarih, donem: ayK(d.tarih) });
+        editTx(t.id, patch);
+      }
+      setCariDuz(null);
+    };
+    const yontemSecenek = (avans, mahsupVar) => [
+      React.createElement("option", { key: "h", value: "hesaptan" }, "Hesaptan"),
+      React.createElement("option", { key: "e", value: "elden" }, "Elden"),
+      avans ? React.createElement("option", { key: "b", value: "borc" }, "Para çıkmadı (borç)") : null,
+      mahsupVar ? React.createElement("option", { key: "m", value: "mahsup" }, "Avanstan düşüldü") : null].filter(Boolean);
+    const odemeAlanlari = (o, set, avans, mahsupVar, kp) => [
+      React.createElement(Field, { key: kp + "t", label: "Tarih" }, React.createElement(TarihInput, { style: inputStyle, value: o.date, onChange: e => set({ ...o, date: e.target.value }) })),
+      React.createElement(Field, { key: kp + "a", label: "Tutar (₺)" }, React.createElement(TutarInput, { style: inputStyle, value: o.amount, onChange: e => set({ ...o, amount: e.target.value }) })),
+      React.createElement(Field, { key: kp + "y", label: avans ? "Nasıl verildi" : "Nasıl ödendi" }, React.createElement("select", { style: inputStyle, value: o.paymentMethod, onChange: e => set({ ...o, paymentMethod: e.target.value }) }, ...yontemSecenek(avans, mahsupVar))),
+      o.paymentMethod === "hesaptan" ? hesapSec(o.accountId, v => set({ ...o, accountId: v }), kp + "h") : null];
+    const duzKutu = (children, ipucu) => React.createElement(KForm, { onKapat: () => setCariDuz(null), onSubmit: duzKaydet, className: "fadein ecz-duz", style: { background: C.card, border: `1.5px solid ${C.accent}`, borderRadius: 12, padding: "14px 14px 12px", margin: "6px 0" } },
+      React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 10, alignItems: "end" } }, ...children.filter(Boolean)),
+      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginTop: 12, flexWrap: "wrap" } },
+        React.createElement("div", { style: { fontSize: 12, color: C.muted, flex: "1 1 260px" } }, ipucu || ""),
+        React.createElement("div", { style: { display: "flex", gap: 8 } },
+          React.createElement("button", { type: "button", onClick: () => setCariDuz(null), style: ghostBtn() }, "Vazgeç"),
+          React.createElement("button", { type: "submit", style: btn(C.accent, "#fff") }, "Kaydet"))));
+    const duzMaasEl = () => {
+      const d = cariDuz, t = empKayitlari.find(x => x.id === d.recId);
+      const setO = (i, o) => setCariDuz({ ...d, odemeler: d.odemeler.map((y, j) => j === i ? o : y) });
+      return duzKutu([
+        t && t.maasV3 ? React.createElement(Field, { key: "t", label: "Tarih" }, React.createElement(TarihInput, { style: inputStyle, value: d.tarih, onChange: e => setCariDuz({ ...d, tarih: e.target.value }) })) : null,
+        t && t.maasV3 ? React.createElement(Field, { key: "d", label: "Açıklama" }, React.createElement("input", { style: inputStyle, value: d.ad, onChange: e => setCariDuz({ ...d, ad: e.target.value }) })) : null,
+        React.createElement(Field, { key: "a", label: "Maaş tutarı (₺)" }, React.createElement(TutarInput, { style: inputStyle, value: d.tutar, onChange: e => setCariDuz({ ...d, tutar: e.target.value }) })),
+        ...d.odemeler.flatMap((o, i) => [
+          React.createElement("div", { key: "oh" + i, style: { gridColumn: "1 / -1", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: "0.05em", borderTop: `1px dashed ${C.line}`, paddingTop: 8, marginTop: 2 } },
+            `${i + 1}. ödeme`, React.createElement("button", { type: "button", onClick: () => setCariDuz({ ...d, odemeler: d.odemeler.filter((_, j) => j !== i) }), style: { ...ghostBtn(), color: C.red, borderColor: "transparent", padding: "2px 8px", fontSize: 12 } }, React.createElement(Trash2, { size: 12 }), " Ödemeyi sil")),
+          ...odemeAlanlari(o, v => setO(i, v), false, true, "o" + i)])
+      ], t && t.sablonId ? "Sadece bu ayın maaşı değişir. Sonraki aylar için yukarıdaki tekrarlanan maaşı düzenle." : "Ödemeyi silersen maaş yeniden ödenecek görünür; hesaptan çıkan para Kasa/Banka'ya geri eklenir.");
+    };
+    const duzOdemeEl = () => {
+      const d = cariDuz;
+      return duzKutu([...odemeAlanlari(d.o, v => setCariDuz({ ...d, o: v }), d.avans, !d.avans, "o"),
+        React.createElement(Field, { key: "n", label: "Not (isteğe bağlı)" }, React.createElement("input", { style: inputStyle, value: d.o.aciklama, onChange: e => setCariDuz({ ...d, o: { ...d.o, aciklama: e.target.value } }) }))],
+        d.avans ? "Tutarı değiştirirsen avans borcu da aynı oranda değişir." : null);
+    };
+    const duzPrimEl = () => {
+      const d = cariDuz;
+      return duzKutu([
+        React.createElement(Field, { key: "t", label: "Tarih" }, React.createElement(TarihInput, { style: inputStyle, value: d.tarih, onChange: e => setCariDuz({ ...d, tarih: e.target.value }) })),
+        React.createElement(Field, { key: "d", label: "Açıklama" }, React.createElement("input", { style: inputStyle, value: d.aciklama, onChange: e => setCariDuz({ ...d, aciklama: e.target.value }) })),
+        React.createElement(Field, { key: "a", label: "Tutar (₺)" }, React.createElement(TutarInput, { style: inputStyle, value: d.tutar, onChange: e => setCariDuz({ ...d, tutar: e.target.value }) }))]);
+    };
+    const duzAcik = (tip, recId, ek) => cariDuz && cariDuz.tip === tip && cariDuz.recId === recId && (!ek || Object.keys(ek).every(k => cariDuz[k] === ek[k]));
+
+    // ---- satırlar ----
+    const satirStil = { display: "grid", gridTemplateColumns: "minmax(110px,1.1fr) minmax(110px,0.8fr) minmax(200px,2.4fr) auto", gap: 12, alignItems: "center", padding: "7px 0", fontSize: 13 };
+    const chip = (metin, bg, fg, k) => React.createElement("span", { key: k, style: { fontSize: 11.5, fontWeight: 600, padding: "2px 9px", borderRadius: 20, background: bg, color: fg, whiteSpace: "nowrap" } }, metin);
+    const islemler = (...b) => React.createElement("span", { style: { display: "inline-flex", gap: 8, alignItems: "center", justifyContent: "flex-end" } }, ...b.filter(Boolean));
+    const duzBtn = (onClick, title) => smallIconBtn(onClick, title || "Düzenle", Pencil);
+    const tutarEl = (v, renk) => React.createElement("span", { className: "ecz-mono", style: { fontWeight: 700, color: renk || C.ink, textAlign: "right" } }, fmt(v));
+    const odemeChip = (m, o) => {
+      const x = o.x, y = x.paymentMethod;
+      const st = y === "mahsup" ? { l: "avanstan düşüldü", bg: C.accentSoft, fg: C.accent } : y === "elden" ? { l: x.borcKaydi ? "borç kaydı" : "elden verildi", bg: C.amberSoft, fg: C.amber } : { l: `hesaptan gönderildi${hesapAdi(x) ? ` · ${hesapAdi(x)}` : ""}`, bg: C.greenSoft, fg: C.green };
+      const tam = m.odemeler.length === 1 && Math.abs(Number(x.amount) - m.mt) < 0.01;
+      const tarihFarkli = String(x.date) !== m.tarih;
+      return chip(`✓ ${tam ? "" : fmt(x.amount) + " "}${st.l}${tarihFarkli ? ` · ${kisaTarih(x.date)}` : ""}`, st.bg, st.fg, x.id);
+    };
+    const maasSatir = m => duzAcik("maas", m.t.id) ? React.createElement("div", { key: m.t.id }, duzMaasEl()) :
+      React.createElement("div", { key: m.t.id, className: "ecz-satir", style: satirStil },
+        React.createElement("div", null, React.createElement("div", { style: { fontWeight: 600, color: C.ink } }, m.t.maasV3 ? m.t.maasAdi || "Maaş" : `${ayB(maasDonemOf(m.t))} maaşı`),
+          React.createElement("div", { style: { fontSize: 11.5, color: C.muted } }, `${kisaTarih(m.tarih)} · ${maasYontemOf(m.t) === "elden" ? "elden" : "hesaptan"}${m.kalan > 0.001 ? " ödenecek" : ""}${m.t.sablonId ? " · her ay" : ""}`)),
+        tutarEl(m.mt),
+        React.createElement("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
+          ...m.odemeler.map(o => odemeChip(m, o)),
+          m.kalan > 0.001 ? chip(`Ödenecek ${fmt(m.kalan)}`, C.redSoft, C.red, "k") : null,
+          m.kalan > 0.001 ? kucukBtn("Öde", C.red, () => odemeAc(m.t)) : null,
+          m.kalan > 0.001 && oz.avans > 0.001 ? kucukBtn("Avanstan düş", C.amber, () => odemeAc(m.t, "mahsup")) : null),
+        islemler(duzBtn(() => duzAc({ tip: "maas", recId: m.t.id, tarih: m.tarih, ad: m.t.maasAdi || "", tutar: String(m.mt), odemeler: (m.t.payments || []).map(odemeDuzForm) }), "Maaşı düzenle"),
+          smallIconBtn(() => cariSil({ tip: "maas", recId: m.t.id }), "Sil", Trash2)));
+    const odemeSatir = (a, avans) => {
+      const x = a.x;
+      if (duzAcik("odeme", a.t.id, { pid: String(x.id) })) return React.createElement("div", { key: x.id }, duzOdemeEl());
+      const yon = x.borcKaydi ? "para çıkmadı (borç kaydı)" : x.paymentMethod === "mahsup" ? "avanstan düşüldü" : x.paymentMethod === "elden" ? "elden" : `hesaptan${hesapAdi(x) ? ` · ${hesapAdi(x)}` : ""}`;
+      const baslik = avans ? (a.s.tur === "Ön ödeme" ? "Maaştan önce ödeme" : "Avans") : x.paymentMethod === "mahsup" ? "Avanstan düşüldü" : "Maaş ödemesi";
+      return React.createElement("div", { key: x.id, className: "ecz-satir", style: satirStil },
+        React.createElement("div", null, React.createElement("div", { style: { fontWeight: 600, color: C.ink } }, kisaTarih(x.date)), React.createElement("div", { style: { fontSize: 11.5, color: C.muted } }, baslik)),
+        tutarEl(x.amount, avans ? C.amber : x.paymentMethod === "mahsup" ? C.accent : C.green),
+        React.createElement("div", { style: { fontSize: 12.5, color: C.muted } }, yon, x.aciklama && x.aciklama !== "Avanstan düşüldü" ? React.createElement("span", { style: { color: C.text } }, ` — ${x.aciklama}`) : null),
+        islemler(duzBtn(() => duzAc({ tip: "odeme", recId: a.t.id, pid: String(x.id), avans, o: odemeDuzForm(x) })),
+          smallIconBtn(() => cariSil({ tip: "odeme", grup: String(x.grup || x.avansGrup || x.id) }), "Sil", Trash2)));
+    };
+    const primSatir = a => duzAcik("prim", a.t.id, { primId: String(a.pr.id) }) ? React.createElement("div", { key: a.pr.id }, duzPrimEl()) :
+      React.createElement("div", { key: a.pr.id, className: "ecz-satir", style: satirStil },
+        React.createElement("div", null, React.createElement("div", { style: { fontWeight: 600, color: C.ink } }, kisaTarih(a.pr.tarih || a.t.date)), React.createElement("div", { style: { fontSize: 11.5, color: C.muted } }, "Prim")),
+        tutarEl(a.pr.tutar),
+        React.createElement("div", { style: { fontSize: 12.5, color: C.text } }, a.pr.aciklama || "Prim"),
+        islemler(duzBtn(() => duzAc({ tip: "prim", recId: a.t.id, primId: String(a.pr.id), tarih: String(a.pr.tarih || a.t.date), aciklama: a.pr.aciklama || "", tutar: String(a.pr.tutar) })),
+          smallIconBtn(() => cariSil({ tip: "prim", recId: a.t.id, primId: a.pr.id }), "Sil", Trash2)));
+    const bolum = (baslik, toplam, renk, satirlar) => satirlar.length === 0 ? null : React.createElement("div", { style: { marginTop: 8 } },
+      React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8, fontSize: 11.5, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: "0.05em", paddingBottom: 2 } }, baslik,
+        toplam !== null ? React.createElement("span", { className: "ecz-mono", style: { color: renk, letterSpacing: 0, textTransform: "none" } }, fmt(toplam)) : null),
+      React.createElement("div", { className: "ecz-satirlar" }, ...satirlar));
+    const ayKutusu = a => {
+      const son = aySonu(a.m);
+      const sirali = (l, f) => [...l].sort((x, y) => String(f(x)).localeCompare(String(f(y))));
+      const maasToplam = r2(a.maaslar.reduce((s, m) => s + m.mt, 0));
+      const avansToplam = r2(a.avanslar.reduce((s, v) => s + Number(v.x.amount || 0), 0));
+      const borcRenk = son.av > 0.001 ? C.amber : son.av < -0.001 ? C.red : C.green;
+      return React.createElement("section", { key: a.m, style: { background: C.paper, borderRadius: 14, padding: "12px 16px 10px", marginBottom: 12 } },
+        React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, flexWrap: "wrap", borderBottom: `1px solid ${C.line}`, paddingBottom: 8 } },
+          React.createElement("h4", { className: "ecz-display", style: { margin: 0, fontSize: 15, fontWeight: 700, color: C.ink, letterSpacing: "0.02em" } }, ayB(a.m)),
+          React.createElement("div", { style: { display: "flex", gap: 16, alignItems: "baseline", fontSize: 12.5, color: C.muted, flexWrap: "wrap" } },
+            son.od > 0.001 ? React.createElement("span", null, "Ödenecek ", React.createElement("b", { className: "ecz-mono", style: { color: C.red, fontSize: 14 } }, fmt(son.od))) : null,
+            React.createElement("span", null, son.av < -0.001 ? "Ay sonu fazla kesilen " : "Ay sonu borç ", React.createElement("b", { className: "ecz-mono", style: { color: borcRenk, fontSize: 14 } }, fmt(Math.abs(son.av)))))),
+        bolum("Maaş", maasToplam, C.ink, sirali(a.maaslar, m => m.tarih).map(maasSatir)),
+        bolum("Prim", null, C.ink, sirali(a.primler, p => p.pr.tarih || p.t.date).map(primSatir)),
+        bolum("Avans", avansToplam, C.amber, sirali(a.avanslar, v => v.x.date).map(v => odemeSatir(v, true))),
+        bolum("Diğer ödemeler", null, C.ink, sirali(a.diger, v => v.x.date).map(v => odemeSatir(v, false))));
+    };
     const hareketTablo = React.createElement("div", { style: { marginTop: 20 } },
-      React.createElement("div", { style: { fontSize: 12, fontWeight: 600, color: C.muted, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 } }, "Hesap hareketleri ", React.createElement("span", { style: { textTransform: "none", letterSpacing: 0, fontWeight: 500 } }, "— en yeni üstte")),
-      rows.length === 0 ? React.createElement("div", { style: { padding: "14px 0", fontSize: 13, color: C.muted } }, "Henüz hareket yok. \"Maaş oluştur\" ile başla.") :
-      React.createElement("div", { style: { overflowX: "auto" } },
-        React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 13 } },
-          React.createElement("thead", null, React.createElement("tr", { style: { background: C.paperDark } }, ["Tarih", "İşlem", "Açıklama", "Tutar", "Ödenecek maaş", "Avans", ""].map(th))),
-          React.createElement("tbody", null,
-            rows.map(r => React.createElement("tr", { key: r.key, style: { borderTop: `1px solid ${C.paperDark}` } },
-              td(fmtDate(r.date), false, { whiteSpace: "nowrap" }),
-              td(React.createElement("span", { style: { fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 20, background: (turRenk[r.tur] || turRenk["Ödeme"])[0], color: (turRenk[r.tur] || turRenk["Ödeme"])[1], whiteSpace: "nowrap" } }, r.tur)),
-              td(React.createElement(React.Fragment, null, React.createElement("span", null, r.aciklama), durumPill(r), r.yontem ? React.createElement("div", { style: { fontSize: 11, color: C.muted } }, r.yontem) : null)),
-              td(React.createElement("span", { className: "ecz-mono", style: { color: tutarRenk(r), fontWeight: 600 } }, fmt(r.tutar)), true),
-              td(bHucre(r.bOd, "", "fazla", C.ink), true),
-              td(bHucre(r.bAv, "", "eksi", C.amber), true),
-              td(React.createElement("span", { style: { display: "inline-flex", gap: 6, alignItems: "center" } },
-                r.rec && r.kalan > 0.001 ? kucukBtn("Öde", C.red, () => odemeAc(r.rec)) : null,
-                r.rec && r.kalan > 0.001 && oz.avans > 0.001 ? kucukBtn("Avanstan düş", C.amber, () => odemeAc(r.rec, "mahsup")) : null,
-                r.sil ? smallIconBtn(() => cariSil(r.sil), "Sil", Trash2) : null), true, { whiteSpace: "nowrap" })))))),
-      rows.length ? React.createElement("div", { style: { fontSize: 11.5, color: C.muted, marginTop: 10 } }, "Ödenecek maaş: maaş ve prim ekler, ödemeler düşer. Avans: verdiğin avans/borç ekler, \"Avanstan düşüldü\" (çalışan cebinden ödedi) azaltır. Avans maaşı kendiliğinden kapatmaz.") : null);
+      React.createElement("div", { style: { fontSize: 12, fontWeight: 600, color: C.muted, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 } }, "Hesap hareketleri ", React.createElement("span", { style: { textTransform: "none", letterSpacing: 0, fontWeight: 500 } }, "— aylara göre, en yeni üstte · düzenlemek için ✎")),
+      ayListesi.length === 0 ? React.createElement("div", { style: { padding: "14px 0", fontSize: 13, color: C.muted } }, "Henüz hareket yok. \"Maaş oluştur\" ile başla.") : React.createElement(React.Fragment, null, ...ayListesi.map(ayKutusu)),
+      ayListesi.length ? React.createElement("div", { style: { fontSize: 11.5, color: C.muted, marginTop: 4 } }, "Ay sonu borç: o ayın sonunda çalışanın avans borcu. Bankadan gönderilen maaş borcu değiştirmez; avanstan düşülen kısım borcu azaltır.") : null);
 
     return React.createElement(React.Fragment, null,
       React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 10, marginBottom: 12, flexWrap: "wrap" } },
@@ -7262,7 +7508,7 @@ function SuppliersView({
         )
       ),
       status === "kismi" && !acik ? React.createElement("div", { className: "ecz-mono", style: { fontSize: 11, color: C.muted, textAlign: "right", marginTop: -6, paddingBottom: 6 } }, "Kalan: ", fmt(d.kalan)) : null,
-      acik ? React.createElement("div", { className: "fadein", style: { background: C.paper, borderRadius: 10, padding: 12, margin: "0 0 10px", display: "flex", flexDirection: "column", gap: 8 } },
+      acik ? React.createElement("div", { className: "fadein", style: { position: "relative", background: C.paper, borderRadius: 10, padding: 12, margin: "0 0 10px", display: "flex", flexDirection: "column", gap: 8 } }, React.createElement(KapatX, { onClick: () => setOpenFaturaId(null), title: "Fatura ödemelerini kapat" }),
         buOdemeler.map(o => React.createElement("div", { key: o.id, style: { display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 } },
           React.createElement("span", null, fmtDate(o.date), " · ", React.createElement("b", { className: "ecz-mono" }, fmt(o.amount)),
             o.type === "mahsup" ? React.createElement("span", { style: { marginLeft: 6, fontSize: 10.5, fontWeight: 600, padding: "2px 7px", borderRadius: 20, background: C.paperDark, color: C.ink } }, "Avanstan düşüldü") : React.createElement("span", { style: { marginLeft: 6, fontSize: 10.5, fontWeight: 600, padding: "2px 7px", borderRadius: 20, background: o.accountId ? C.greenSoft : C.amberSoft, color: o.accountId ? C.green : C.amber } }, o.accountId ? `Hesaptan · ${accName(o.accountId)}` : "Elden")),
@@ -7361,7 +7607,7 @@ function SuppliersView({
     size: 15
   }) : /*#__PURE__*/React.createElement(Plus, {
     size: 15
-  }), " ", openSupplier ? "Kapat" : "Tedarikçi Ekle")), openSupplier && /*#__PURE__*/React.createElement("form", {
+  }), " ", openSupplier ? "Kapat" : "Tedarikçi Ekle")), openSupplier && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpenSupplier(false); setEditingSupplierId(null); },
     onSubmit: submitSupplier,
     className: "fadein",
     style: {
@@ -7535,7 +7781,7 @@ function SuppliersView({
       margin: "0 0 12px",
       color: C.ink
     }
-  }, suppliers.find(s => s.id === activeSupplier)?.name, " — Cari Hareketler"), /*#__PURE__*/React.createElement("form", {
+  }, suppliers.find(s => s.id === activeSupplier)?.name, " — Cari Hareketler"), /*#__PURE__*/React.createElement(KForm, { onKapat: editingTxId ? () => { setEditingTxId(null); setTxForm({ type: "borç", date: todayStr(), description: "", amount: "", tags: [], accountId: txForm.accountId }); } : null,
     onSubmit: submitTx,
     style: {
       display: "flex",
@@ -7841,7 +8087,7 @@ function PrescriptionsView({
       background: filterInst === k ? C.accent : C.card,
       color: filterInst === k ? "#fff" : C.muted
     }
-  }, k))), open && /*#__PURE__*/React.createElement("form", {
+  }, k))), open && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpen(false); setEditingId(null); },
     onSubmit: submit,
     className: "fadein",
     style: {
@@ -8123,6 +8369,7 @@ function MonthNavigator({ month, setMonth, maxMonth }) {
     /*#__PURE__*/React.createElement("button", {
       type: "button",
       onClick: () => setOpen(o => !o),
+      "data-esc-kapat": open ? "1" : undefined,
       style: { background: C.paper, border: "none", borderRadius: 6, padding: "0 14px", height: 34, fontSize: 13.5, fontWeight: 600, cursor: "pointer", color: C.ink, minWidth: 150, textTransform: "capitalize", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }
     }, monthLabelLong(month), /*#__PURE__*/React.createElement(ChevronDown, { size: 13 })),
     /*#__PURE__*/React.createElement("button", {
@@ -8148,12 +8395,20 @@ function MonthNavigator({ month, setMonth, maxMonth }) {
 function MonthlyTasksView({
   taskTemplates,
   addTaskTemplate,
+  editTaskTemplate,
+  employees = [],
   removeTaskTemplate,
   taskStatuses,
   setTaskStatus
 }) {
   const [month, setMonth] = useState(todayStr().slice(0, 7));
   const [newName, setNewName] = useState("");
+  // v0.4: görev dağılımı — kişiler çalışanlardan gelir, bir görev birden çok kişiye atanabilir
+  const [kisiFiltre, setKisiFiltre] = useState("hepsi"); // "hepsi" | "atanmamis" | employeeId
+  const [yeniKisiler, setYeniKisiler] = useState([]);
+  const [kisiDuzenId, setKisiDuzenId] = useState(null);
+  const kisiAdi = id => (employees.find(e => e.id === id) || {}).name || "Silinmiş çalışan";
+  const kisilerOf = t => (Array.isArray(t.kisiler) ? t.kisiler : []).filter(id => employees.some(e => e.id === id));
   const statusOf = templateId => {
     const rec = taskStatuses.find(s => s.templateId === templateId && s.month === month);
     return rec ? rec.status : "yapilmadi";
@@ -8163,7 +8418,8 @@ function MonthlyTasksView({
      ayda "Yapılmadı" görünüp KPI'yı yanlış şişirmesin. createdMonth alanı
      olmayan eski görevler (bu düzeltmeden önce eklenmiş) geriye dönük
      uyumluluk için her ayda gösterilmeye devam eder. */
-  const visibleTemplates = taskTemplates.filter(t => !t.archived && (!t.createdMonth || t.createdMonth <= month));
+  const ayGorevleri = taskTemplates.filter(t => !t.archived && (!t.createdMonth || t.createdMonth <= month));
+  const visibleTemplates = ayGorevleri.filter(t => kisiFiltre === "hepsi" ? true : kisiFiltre === "atanmamis" ? kisilerOf(t).length === 0 : kisilerOf(t).includes(kisiFiltre));
   const counts = visibleTemplates.reduce((acc, t) => {
     const st = statusOf(t.id);
     acc[st] = (acc[st] || 0) + 1;
@@ -8172,9 +8428,27 @@ function MonthlyTasksView({
   const submit = e => {
     e.preventDefault();
     if (!newName.trim()) return;
-    addTaskTemplate(newName.trim());
+    addTaskTemplate(newName.trim(), yeniKisiler.filter(id => employees.some(e => e.id === id)));
     setNewName("");
   };
+  const kisiCip = (id, secili, onClick, k) => /*#__PURE__*/React.createElement("button", {
+    key: k || id, type: "button", onClick, "aria-pressed": secili,
+    style: { display: "inline-flex", alignItems: "center", gap: 5, border: `1px solid ${secili ? C.accent : C.line}`, background: secili ? C.accent : C.card, color: secili ? "#fff" : C.ink, borderRadius: 20, padding: "4px 11px", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }
+  }, secili ? /*#__PURE__*/React.createElement(Check, { size: 12 }) : null, kisiAdi(id));
+  const sayOf = id => ayGorevleri.filter(t => kisilerOf(t).includes(id)).length;
+  const filtreCip = (key, etiket, adet) => /*#__PURE__*/React.createElement("button", {
+    key, type: "button", onClick: () => { setKisiFiltre(key); if (key !== "hepsi" && key !== "atanmamis") setYeniKisiler([key]); else if (key === "hepsi") setYeniKisiler([]); },
+    "aria-pressed": kisiFiltre === key,
+    style: { border: "none", borderRadius: 20, padding: "6px 13px", fontSize: 13, fontWeight: 600, cursor: "pointer", background: kisiFiltre === key ? C.ink : C.paper, color: kisiFiltre === key ? C.card : C.ink, display: "inline-flex", gap: 6, alignItems: "baseline" }
+  }, etiket, /*#__PURE__*/React.createElement("span", { style: { fontSize: 11.5, opacity: 0.7 } }, adet));
+  const atanmamisSay = ayGorevleri.filter(t => kisilerOf(t).length === 0).length;
+  const kisiFiltreEl = employees.length === 0 ? /*#__PURE__*/React.createElement("div", { style: { fontSize: 13, color: C.muted } },
+    "Görevleri kişilere dağıtmak için önce Gelir/Gider → Çalışan Maaşları'ndan çalışan ekle.") :
+    /*#__PURE__*/React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" } },
+      /*#__PURE__*/React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: "0.05em", marginRight: 4 } }, "Kişi"),
+      filtreCip("hepsi", "Herkes", ayGorevleri.length),
+      ...employees.map(e => filtreCip(e.id, e.name, sayOf(e.id))),
+      atanmamisSay > 0 ? filtreCip("atanmamis", "Atanmamış", atanmamisSay) : null);
   return /*#__PURE__*/React.createElement("div", {
     className: "fadein",
     style: {
@@ -8228,13 +8502,19 @@ function MonthlyTasksView({
     label: "Yapılmadı",
     value: counts.yapilmadi || (visibleTemplates.length - (counts.yapildi || 0) - (counts.devam_ediyor || 0)),
     accent: C.red
-  })), /*#__PURE__*/React.createElement("form", {
+  })), kisiFiltreEl, /*#__PURE__*/React.createElement("form", {
     onSubmit: submit,
     style: {
       display: "flex",
+      flexWrap: "wrap",
+      alignItems: "center",
       gap: 10
     }
-  }, /*#__PURE__*/React.createElement("input", {
+  }, employees.length > 0 ? /*#__PURE__*/React.createElement("div", { style: { flexBasis: "100%", display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", order: 2 } },
+    /*#__PURE__*/React.createElement("span", { style: { fontSize: 12.5, color: C.muted, marginRight: 2 } }, "Kime verilsin:"),
+    ...employees.map(e => kisiCip(e.id, yeniKisiler.includes(e.id), () => setYeniKisiler(l => l.includes(e.id) ? l.filter(x => x !== e.id) : [...l, e.id]))),
+    yeniKisiler.length === 0 ? /*#__PURE__*/React.createElement("span", { style: { fontSize: 12, color: C.muted } }, "(seçilmezse atanmamış kalır)") : null) : null,
+  /*#__PURE__*/React.createElement("input", {
     style: {
       ...inputStyle,
       flex: 1
@@ -8267,7 +8547,7 @@ function MonthlyTasksView({
       boxShadow: "0 1px 2px rgba(20,20,16,0.03), 0 10px 26px rgba(20,20,16,0.06)"
     }
   }, /*#__PURE__*/React.createElement(EmptyState, {
-    text: "Henüz görev eklenmedi."
+    text: kisiFiltre === "hepsi" ? "Henüz görev eklenmedi." : kisiFiltre === "atanmamis" ? "Atanmamış görev yok." : `${kisiAdi(kisiFiltre)} için görev yok. Yukarıdan ekleyebilir ya da bir görevin kişilerine ekleyebilirsin.`
   })) : /*#__PURE__*/React.createElement("div", {
     style: {
       background: C.card,
@@ -8282,17 +8562,23 @@ function MonthlyTasksView({
       key: t.id,
       style: {
         display: "flex",
+        flexWrap: "wrap",
+        gap: 10,
         justifyContent: "space-between",
         alignItems: "center",
         padding: "14px 18px",
         borderTop: i === 0 ? "none" : `1px solid ${C.paperDark}`
       }
-    }, /*#__PURE__*/React.createElement("span", {
-      style: {
-        fontSize: 14,
-        fontWeight: 600
-      }
-    }, t.name), /*#__PURE__*/React.createElement("div", {
+    }, /*#__PURE__*/React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6, minWidth: 0, flex: "1 1 260px" } },
+      /*#__PURE__*/React.createElement("span", { style: { fontSize: 14, fontWeight: 600 } }, t.name),
+      kisiDuzenId === t.id ? /*#__PURE__*/React.createElement("div", { className: "fadein", style: { position: "relative", display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", background: C.paper, borderRadius: 10, padding: "10px 12px", marginRight: 16 } },
+        /*#__PURE__*/React.createElement(KapatX, { onClick: () => setKisiDuzenId(null), title: "Kişi seçimini kapat" }),
+        /*#__PURE__*/React.createElement("span", { style: { fontSize: 12, color: C.muted, marginRight: 2 } }, "Kişiler:"),
+        ...employees.map(e => kisiCip(e.id, kisilerOf(t).includes(e.id), () => editTaskTemplate(t.id, { kisiler: kisilerOf(t).includes(e.id) ? kisilerOf(t).filter(x => x !== e.id) : [...kisilerOf(t), e.id] }), "d" + e.id))) :
+      /*#__PURE__*/React.createElement("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
+        ...kisilerOf(t).map(id => /*#__PURE__*/React.createElement("span", { key: id, style: { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5, fontWeight: 600, padding: "2px 9px", borderRadius: 20, background: C.accentSoft, color: C.accent } }, /*#__PURE__*/React.createElement(Users, { size: 11 }), kisiAdi(id))),
+        employees.length > 0 ? /*#__PURE__*/React.createElement("button", { type: "button", onClick: () => setKisiDuzenId(t.id), style: { border: `1px dashed ${C.line}`, background: "none", borderRadius: 20, padding: "2px 9px", fontSize: 11.5, fontWeight: 600, color: C.muted, cursor: "pointer" } }, kisilerOf(t).length ? "Kişileri değiştir" : "+ Kişi ata") : null)),
+    /*#__PURE__*/React.createElement("div", {
       style: {
         display: "flex",
         alignItems: "center",
@@ -9024,7 +9310,7 @@ function KrediKartlariView({
     size: 15
   }) : /*#__PURE__*/React.createElement(Plus, {
     size: 15
-  }), " ", openCard ? "Kapat" : "Kart Ekle")), openCard && /*#__PURE__*/React.createElement("form", {
+  }), " ", openCard ? "Kapat" : "Kart Ekle")), openCard && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpenCard(false); setEditingCardId(null); },
     onSubmit: submitCard,
     className: "fadein",
     style: {
@@ -9391,7 +9677,7 @@ function KesintilerView({
     value: byUser[0] ? byUser[0][0] : "—",
     accent: C.accent,
     sub: byUser[0] ? fmt(byUser[0][1].total) : ""
-  })), open && /*#__PURE__*/React.createElement("form", {
+  })), open && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpen(false); setEditingId(null); },
     onSubmit: submit,
     className: "fadein",
     style: {
@@ -9819,7 +10105,7 @@ function IadelerView({
     value: bySupplier[0] ? bySupplier[0][0] : "—",
     accent: C.green,
     sub: bySupplier[0] ? `${bySupplier[0][1].count} kayıt` : ""
-  })), open && /*#__PURE__*/React.createElement("form", {
+  })), open && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpen(false); setEditingId(null); },
     onSubmit: submit,
     className: "fadein",
     style: {
@@ -10628,6 +10914,8 @@ function KullaniciYonetimiModal({
     }
   }, "Kullanıcılar ve İzinler"), /*#__PURE__*/React.createElement("button", {
     onClick: onClose,
+    "data-esc-kapat": "1",
+    "aria-label": "Kapat",
     style: {
       border: "none",
       background: "transparent",
@@ -10732,7 +11020,7 @@ function KullaniciYonetimiModal({
     }
   }, /*#__PURE__*/React.createElement(Plus, {
     size: 14
-  }), " Yeni Kullanıcı")), adding ? /*#__PURE__*/React.createElement("form", {
+  }), " Yeni Kullanıcı")), adding ? /*#__PURE__*/React.createElement(KForm, { onKapat: () => setAdding(false),
     onSubmit: submitAdd,
     className: "fadein",
     style: {
@@ -11202,7 +11490,7 @@ function IzinlerView({
     }
   }, /*#__PURE__*/React.createElement(EmptyState, {
     text: "İzin ekleyebilmek için önce Giderler > Çalışan Maaşları bölümünden bir çalışan eklemelisin."
-  })) : open && /*#__PURE__*/React.createElement("form", {
+  })) : open && /*#__PURE__*/React.createElement(KForm, { onKapat: () => { setOpen(false); setEditingId(null); },
     onSubmit: submit,
     className: "fadein",
     style: {
@@ -11468,6 +11756,7 @@ function IzinlerView({
   }, /*#__PURE__*/React.createElement("h3", {
     className: "ecz-display",
     onClick: () => setKanunPaneliAcik(a => !a),
+    "data-esc-kapat": kanunPaneliAcik ? "1" : undefined,
     style: {
       fontSize: 15,
       fontWeight: 600,
@@ -12444,11 +12733,12 @@ function App() {
     saveKey("ecz-leaves", next);
     return next;
   }), []);
-  const addTaskTemplate = useCallback(name => {
+  const addTaskTemplate = useCallback((name, kisiler) => {
     setTaskTemplates(prev => {
       const next = [...prev, {
         id: uid(),
         name: name,
+        kisiler: Array.isArray(kisiler) ? kisiler : [],
         /* Görev bu aydan itibaren geçerli — geçmiş aylarda "Yapılmadı"
            görünüp KPI'ları yanlış şişirmemesi için (bkz. MonthlyTasksView'da
            visibleTemplates filtresi). */
@@ -12462,6 +12752,14 @@ function App() {
      ait TÜM geçmiş taskStatuses kayıtlarını KALICI OLARAK SİLMEZ. Eskiden
      bu fonksiyon taskStatuses'u da filtreleyip görevin tüm geçmiş
      yapıldı/yapılmadı işaretlerini geri dönüşü olmayan şekilde siliyordu. */
+  // v0.4: görevin sorumlu çalışanları (kisiler: [employeeId]) vb. alanları güncelle
+  const editTaskTemplate = useCallback((id, patch) => {
+    setTaskTemplates(prev => {
+      const next = prev.map(t => t.id === id ? { ...t, ...patch } : t);
+      saveKey("ecz-task-templates", next);
+      return next;
+    });
+  }, []);
   const removeTaskTemplate = useCallback(id => {
     setTaskTemplates(prev => {
       const next = prev.map(t => t.id === id ? { ...t, archived: true, archivedAt: todayStr() } : t);
@@ -13408,6 +13706,8 @@ function App() {
     strokeWidth: 2
   })), /*#__PURE__*/React.createElement("button", {
     onClick: () => setBellOpen(o => !o),
+    "aria-label": "Bildirimler",
+    title: "Bildirimler",
     style: {
       position: "relative",
       width: 34,
@@ -13443,6 +13743,7 @@ function App() {
     }
   }, visibleNotifications.length)), bellOpen && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     onClick: () => setBellOpen(false),
+    "data-esc-kapat": "1",
     style: {
       position: "fixed",
       inset: 0,
@@ -13695,6 +13996,8 @@ function App() {
   }), tab === "isTakibi" && /*#__PURE__*/React.createElement(MonthlyTasksView, {
     taskTemplates: taskTemplates,
     addTaskTemplate: addTaskTemplate,
+    editTaskTemplate: editTaskTemplate,
+    employees: employees,
     removeTaskTemplate: removeTaskTemplate,
     taskStatuses: taskStatuses,
     setTaskStatus: setTaskStatus
