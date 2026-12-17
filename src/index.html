@@ -949,30 +949,67 @@ const isMaasAvans = t => !!t && t.giderTuru === "maas" && t.maasTuru === "avans"
    olan borcu maaşından kesildiğinde kullanılır (Paraşüt'teki "çalışan
    cebinden ödedi" gibi). Maaş o tutar kadar ÖDENMİŞ sayılır ama Kasa/Banka'dan
    para çıkmaz (accountId yok). Örn. 45.000 maaş: 40.000 hesaptan + 5.000 borcundan. */
-const odemeYontemEtiket = p => p.paymentMethod === "mahsup" ? "Borcundan düşüldü" : p.paymentMethod === "elden" ? "Elden" : p.accountName ? `Hesaptan · ${p.accountName}` : "Hesaptan";
+const odemeYontemEtiket = p => p.borcKaydi ? "Para çıkmadı" : p.paymentMethod === "mahsup" ? "Avanstan düşüldü" : p.paymentMethod === "elden" ? "Elden" : p.accountName ? `Hesaptan · ${p.accountName}` : "Hesaptan";
 /* v0.3: maaş kayıtlarındaki bir ödemenin her ekranda (Panel son hareketler,
    Kasa/Banka dökümü) aynı adla görünmesi için kategori + açıklama. */
 function maasOdemeEtiketi(t, p) {
   const ad = String(t.description || "").split(" — ")[0] || "Çalışan";
+  if (p.avans && t.maasTuru === "hareket") return { category: "Çalışan Avansı", description: `${ad} — avans${p.aciklama ? ` (${p.aciklama})` : ""}` };
   if (p.avans) return { category: "Çalışan Avansı", description: `${ad} — avans` };
-  if (p.paymentMethod === "mahsup") return { category: "Çalışan Maaşı", description: `${ad} — borcundan kesinti${p.aciklama ? ` (${p.aciklama})` : ""}` };
+  if (p.borcKaydi) return { category: "Çalışan Avansı", description: `${ad} — borç kaydı${p.aciklama ? ` (${p.aciklama})` : ""}` };
+  if (p.paymentMethod === "mahsup") return { category: "Çalışan Maaşı", description: `${ad} — ${t.maasAdi || "maaş"} avanstan düşüldü` };
   if (t.maasTuru === "hareket") return { category: "Çalışan Maaşı", description: `${ad} — maaş ödemesi` };
   if (t.maasV3) return { category: "Çalışan Maaşı", description: `${ad} — ${t.maasAdi || "Maaş"}` };
   return { category: t.category || "Çalışan Maaşı", description: t.description };
 }
-/* v0.3: çalışanın güncel bakiyesi (pozitif = ödenecek, negatif = avans). */
-function calisanBakiyesi(transactions, empId, bugun) {
-  const b = bugun || todayStr(), ay = b.slice(0, 7);
-  let hak = 0, od = 0;
+/* v0.3.1: bir maaş ödemesinin etkisi. od = ödenecek maaşa etkisi (-1 düşer),
+   av = avans bakiyesine etkisi (+1 artar, -1 azalır).
+   - Avans (maaşa bağlı olmayan kayıtta) → avans +.
+   - "Avanstan düş" (mahsup) → maaş −, avans −.
+   - Normal ödeme → maaş −. Gelecek ayın kaydına yapılmış (eski düzen) ödeme
+     ya da avans → henüz günü gelmemiş maaş için ön ödeme = avans +.
+   - Eski düzende maaş kaydının içine yazılmış avans parçası (günü gelmiş) →
+     zaten o maaştan düşülmüş: maaş −, avansa etkisi yok. */
+function maasOdemeSinifi(t, p, bugun) {
+  const b = bugun || todayStr();
+  const hareket = t.maasTuru === "hareket";
+  const dahil = !t.iptal && (hareket || (t.maasV3 ? String(t.date) <= b : maasDonemOf(t) <= b.slice(0, 7)));
+  if (p.paymentMethod === "mahsup") return { tur: "Avanstan düşüldü", od: -1, av: -1 };
+  if (hareket) return p.avans ? { tur: "Avans", od: 0, av: 1 } : { tur: "Ödeme", od: -1, av: 0 };
+  if (!dahil) return { tur: "Ön ödeme", od: 0, av: 1 };
+  return { tur: "Ödeme", od: -1, av: 0 };
+}
+/* v0.3.1: çalışanın cari durumu — iki ayrı bakiye: ödenecek maaş ve avans. */
+function calisanCari(transactions, empId, bugun) {
+  const b = bugun || todayStr(), r2 = v => Math.round(v * 100) / 100;
+  let avans = 0, genel = 0, hes = 0, eld = 0;
   (transactions || []).forEach(t => {
     if (t.type !== "gider" || t.giderTuru !== "maas" || t.employeeId !== empId || isMaasAvans(t)) return;
-    od += paidAmountOf(t);
-    if (t.iptal) return;
-    const dahil = t.maasTuru === "hareket" ? true : t.maasV3 ? String(t.date) <= b : maasDonemOf(t) <= ay;
-    if (dahil) hak += Number(t.amount || 0);
+    const hareket = t.maasTuru === "hareket";
+    const dahil = !t.iptal && (hareket || (t.maasV3 ? String(t.date) <= b : maasDonemOf(t) <= b.slice(0, 7)));
+    let kendi = 0;
+    (t.payments || []).forEach(p => {
+      const a = Number(p.amount || 0), s = maasOdemeSinifi(t, p, b);
+      avans += s.av * a;
+      if (s.od < 0) { if (hareket || !dahil) genel += a; else kendi += a; }
+    });
+    if (!dahil) return;
+    const kal = Number(t.amount || 0) - kendi;
+    if (kal < -0.001) genel += -kal;
+    else if (kal > 0.001) {
+      const y = hareket ? "elden" : t.maasYontem || (Array.isArray(t.kalemler) && t.kalemler.length === 1 ? t.kalemler[0].yontem : "hesaptan");
+      if (y === "elden") eld += kal; else hes += kal;
+    }
   });
-  return Math.round((hak - od) * 100) / 100;
+  const d1 = Math.min(eld, genel); eld -= d1; genel -= d1;
+  const d2 = Math.min(hes, genel); hes -= d2; genel -= d2;
+  avans += genel; // ödenecek maaştan fazla ödenen → avans
+  return { odenecek: r2(hes + eld), hesaptan: r2(hes), elden: r2(eld), avans: r2(avans) };
 }
+/* Kasa/Panel toplamları için: gerçekten para çıkan ödemeler (avanstan düşme
+   ve "para çıkmadı" borç kaydı nakit değildir). */
+const nakitOdeme = p => p.paymentMethod !== "mahsup" && !p.borcKaydi;
+const nakitOdenenOf = t => Array.isArray(t.payments) ? t.payments.filter(nakitOdeme).reduce((s, p) => s + Number(p.amount || 0), 0) : paidAmountOf(t);
 const odemeYontemRenk = p => p.paymentMethod === "mahsup" ? { bg: C.accentSoft, fg: C.accent } : p.paymentMethod === "elden" ? { bg: C.amberSoft, fg: C.amber } : { bg: C.greenSoft, fg: C.green };
 function maasMahsupHesapla(transactions) {
   const byEmp = {};
@@ -2383,7 +2420,7 @@ function Dashboard({
   const activeLeaves = leaves.filter(l => l.startDate <= todayD && l.endDate >= todayD);
   const upcomingLeaves = [...leaves].filter(l => l.startDate > todayD).sort((a, b) => new Date(a.startDate) - new Date(b.startDate)).slice(0, 5);
   const income = transactions.filter(t => t.type === "gelir" && !t.isTransfer).reduce((s, t) => s + paidAmountOf(t), 0);
-  const expense = transactions.filter(t => t.type === "gider" && !t.isTransfer).reduce((s, t) => s + paidAmountOf(t), 0);
+  const expense = transactions.filter(t => t.type === "gider" && !t.isTransfer).reduce((s, t) => s + nakitOdenenOf(t), 0);
   const kasa = income - expense;
   const supplierBalance = useMemo(() => {
     const map = {};
@@ -2413,7 +2450,7 @@ function Dashboard({
       if (t.isTransfer) return;
       if (Array.isArray(t.payments)) {
         // Her ödeme yapıldığı aya yazılır (ör. maaş kaydının ay sonu tarihine değil).
-        t.payments.forEach(p => {
+        t.payments.filter(nakitOdeme).forEach(p => {
           const d = parseLocalDate(p.date || t.date);
           const m = months.find(mm => mm.key === `${d.getFullYear()}-${d.getMonth()}`);
           if (m) m[t.type === "gelir" ? "gelir" : "gider"] += Number(p.amount || 0);
@@ -2432,7 +2469,7 @@ function Dashboard({
   const recent = useMemo(() => {
     const rows = [];
     transactions.forEach(t => {
-      if (Array.isArray(t.payments)) t.payments.forEach(p => rows.push({ ...t, id: `${t.id}~${p.id}`, date: p.date || t.date, amount: Number(p.amount || 0), ...(t.giderTuru === "maas" ? maasOdemeEtiketi(t, p) : {}) }));
+      if (Array.isArray(t.payments)) t.payments.filter(nakitOdeme).forEach(p => rows.push({ ...t, id: `${t.id}~${p.id}`, date: p.date || t.date, amount: Number(p.amount || 0), ...(t.giderTuru === "maas" ? maasOdemeEtiketi(t, p) : {}) }));
       else if (isPaid(t)) rows.push(t);
     });
     return rows.sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 6);
@@ -5693,7 +5730,7 @@ function CalisanMaaslari({
   const empIdSet = new Set(employees.map(e => e.id));
   const maasKayitlari = transactions.filter(t => t.type === "gider" && t.giderTuru === "maas" && !isMaasAvans(t) && empIdSet.has(t.employeeId));
   const totalPayroll = CARI_GORUNUM ? employees.reduce((s, e) => s + aylikTekrarToplam(e), 0) : employees.reduce((s, e) => s + Number(e.salary || 0), 0);
-  const totalPaid = maasKayitlari.reduce((s, t) => s + paidAmountOf(t), 0);
+  const totalPaid = maasKayitlari.reduce((s, t) => s + nakitOdenenOf(t), 0);
   const totalKalan = maasKayitlari.filter(t => maasDonemOf(t) <= thisMonth).reduce((s, t) => s + kalanOf(t), 0);
   const ileriAvans = maasKayitlari.filter(t => maasDonemOf(t) > thisMonth).reduce((s, t) => s + (t.payments || []).filter(p => p.avans).reduce((a, p) => a + Number(p.amount || 0), 0), 0);
   const activeEmpObj = employees.find(e => e.id === activeEmp) || null;
@@ -5758,16 +5795,7 @@ function CalisanMaaslari({
   const r2 = v => Math.round(v * 100) / 100;
   const hakDahil = t => !t.iptal && (t.maasTuru === "hareket" ? true : t.maasV3 ? String(t.date) <= bugunStr : maasDonemOf(t) <= thisMonth);
   const maasYontemOf = t => t.maasYontem || (Array.isArray(t.kalemler) && t.kalemler.length === 1 ? t.kalemler[0].yontem : "hesaptan");
-  const cariOzet = empId => {
-    const recs = maasKayitlari.filter(t => t.employeeId === empId);
-    const hak = recs.filter(hakDahil).reduce((s, t) => s + Number(t.amount || 0), 0);
-    const odenen = recs.reduce((s, t) => s + paidAmountOf(t), 0);
-    const bakiye = r2(hak - odenen);
-    const acik = recs.filter(t => t.maasV3 && t.maasTuru !== "hareket" && hakDahil(t));
-    const hesAcik = acik.filter(t => maasYontemOf(t) !== "elden").reduce((s, t) => s + kalanOf(t), 0);
-    const hesaptan = bakiye > 0 ? Math.min(bakiye, r2(hesAcik)) : 0;
-    return { bakiye, hesaptan, elden: bakiye > 0 ? r2(bakiye - hesaptan) : 0, ayrim: acik.length > 0 };
-  };
+  const cariOzet = empId => calisanCari(transactions, empId, bugunStr);
   const [maasForm, setMaasForm] = useState({ sablonId: null, ad: "", tarih: todayStr(), bitis: "", tutar: "", yontem: "hesaptan", accountId: "", tekrar: true, odendi: false });
   // Avansı silinince boş kalan sonraki ay kaydı kaldırılır (Tüm aylar'da boş satır kalmasın).
   const odemeleriYaz = (t, payments, silinenIds) => {
@@ -6081,10 +6109,10 @@ function CalisanMaaslari({
     React.createElement(KpiTicket, { icon: Banknote, label: "Toplam Ödenen Maaş", value: fmt(totalPaid), accent: C.red }),
     CARI_GORUNUM ? (() => {
       const oz = employees.map(e => cariOzet(e.id));
-      const ode = oz.reduce((a, o) => a + Math.max(0, o.bakiye), 0), fazla = oz.reduce((a, o) => a + Math.max(0, -o.bakiye), 0);
+      const ode = oz.reduce((a, o) => a + o.odenecek, 0), fazla = oz.reduce((a, o) => a + Math.max(0, o.avans), 0);
       return React.createElement(React.Fragment, null,
-        React.createElement(KpiTicket, { icon: Wallet, label: "Çalışanlara Ödenecek", value: fmt(ode), accent: C.amber, sub: "tüm bakiyelerin toplamı" }),
-        React.createElement(KpiTicket, { icon: CircleDollarSign, label: "Avans Bakiyesi", value: fmt(fazla), accent: C.accent, sub: "sonraki maaşlardan düşülecek" }));
+        React.createElement(KpiTicket, { icon: Wallet, label: "Çalışanlara Ödenecek", value: fmt(ode), accent: C.amber, sub: "tüm çalışanlar" }),
+        React.createElement(KpiTicket, { icon: CircleDollarSign, label: "Avans Bakiyesi", value: fmt(fazla), accent: C.accent, sub: "çalışanların sana borcu" }));
     })() : React.createElement(React.Fragment, null,
     React.createElement(KpiTicket, { icon: Wallet, label: "Bekleyen Maaş Bordrosu", value: fmt(totalKalan), accent: C.amber }),
     React.createElement(KpiTicket, { icon: CircleDollarSign, label: "Verilen Avans", value: fmt(ileriAvans), accent: C.accent, sub: "sonraki maaşlardan düşülecek" }))
@@ -6141,10 +6169,13 @@ function CalisanMaaslari({
           buAyOdenen > 0 ? React.createElement("div", { className: "ecz-mono", style: { fontSize: 11.5, color: muted, marginTop: 2 } }, fmt(buAy.amount), " − ", fmt(buAyOdenen), " ödendi") : null
         );
     const oz = CARI_GORUNUM ? cariOzet(emp.id) : null;
-    const cariKartEl = !oz ? null : React.createElement("div", { style: { marginTop: 8 } },
-      React.createElement("div", { style: { fontSize: 11, fontWeight: 600, color: muted, textTransform: "uppercase", letterSpacing: "0.04em" } }, oz.bakiye < -0.001 ? "Avans bakiyesi" : "Bakiye"),
-      React.createElement("div", { className: "ecz-mono", style: { fontSize: 19, fontWeight: 700, color: isActive ? "#fff" : oz.bakiye > 0.001 ? C.ink : oz.bakiye < -0.001 ? C.amber : C.green, marginTop: 2 } }, fmt(Math.abs(oz.bakiye))),
-      React.createElement("div", { style: { fontSize: 11.5, color: muted, marginTop: 2 } }, oz.bakiye > 0.001 ? "ödenecek" : oz.bakiye < -0.001 ? "verilen avans · sonraki maaştan düşülecek" : "hesap kapalı"));
+    const cariKartEl = !oz ? null : React.createElement("div", { style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 4 } },
+      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 } },
+        React.createElement("span", { style: { fontSize: 11, fontWeight: 600, color: muted, textTransform: "uppercase", letterSpacing: "0.04em" } }, "Ödenecek"),
+        React.createElement("span", { className: "ecz-mono", style: { fontSize: 17, fontWeight: 700, color: isActive ? "#fff" : oz.odenecek > 0.001 ? C.ink : C.green } }, fmt(oz.odenecek))),
+      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 } },
+        React.createElement("span", { style: { fontSize: 11, fontWeight: 600, color: muted, textTransform: "uppercase", letterSpacing: "0.04em" } }, "Avans"),
+        React.createElement("span", { className: "ecz-mono", style: { fontSize: 14, fontWeight: 700, color: isActive ? "#fff" : oz.avans > 0.001 ? C.amber : C.muted } }, fmt(oz.avans))));
     const badgeEl = onceki > 0
       ? React.createElement("span", { style: { display: "inline-block", marginTop: 8, fontSize: 11, fontWeight: 700, padding: "3px 8px", borderRadius: 20, background: isActive ? "rgba(0,0,0,0.32)" : C.redSoft, color: isActive ? "#fff" : C.red } }, "Önceki aylardan kalan: ", fmt(onceki))
       : buAy && !buAy.iptal && buAyKalan <= 0
@@ -6329,7 +6360,7 @@ function CalisanMaaslari({
   })();
   const bakiyeEl = b => React.createElement("span", { className: "ecz-mono", style: { fontWeight: 600, color: b > 0.001 ? C.ink : b < -0.001 ? C.amber : C.green, whiteSpace: "nowrap" } }, fmt(Math.abs(b)),
     React.createElement("span", { style: { fontSize: 10.5, fontWeight: 600, color: C.muted, marginLeft: 5, fontFamily: "Urbanist, -apple-system, 'Segoe UI', sans-serif" } }, b > 0.001 ? "ödenecek" : b < -0.001 ? "avans" : ""));
-  const turRenk = { "Maaş": [C.paperDark, C.ink], "Prim": [C.greenSoft, C.green], "Ödeme": [C.redSoft, C.red], "Avans": [C.amberSoft, C.amber], "Borçtan kesinti": [C.accentSoft, C.accent] };
+  const turRenk = { "Maaş": [C.paperDark, C.ink], "Prim": [C.greenSoft, C.green], "Ödeme": [C.redSoft, C.red], "Avans": [C.amberSoft, C.amber], "Borçtan kesinti": [C.accentSoft, C.accent], "Avanstan düşüldü": [C.accentSoft, C.accent] };
   const hareketEl = (() => {
     const { rows, acilis, kapanis } = hareketVerisi;
     const hakTop = rows.reduce((a, r) => a + r.hak, 0);
@@ -6496,46 +6527,76 @@ function CalisanMaaslari({
     editEmployee(activeEmp, { maasSablonlari: sablonlar.map(x => x.id === sb.id ? { ...x, bitis: bugunStr, durduruldu: true } : x) });
   };
 
-  // Ödeme: belli bir maaşın "Öde" düğmesinden (hedefId) ya da genel. Genel
-  // ödeme aynı yöntemle ödenecek en eski maaşa yazılır; artan kısım ayrı
-  // hareket olarak kalır (bakiyeden düşer). Kullanıcı ay/maaş seçmez.
-  const odemeAc = hedef => {
-    setPanel(panel === "codeme" && !hedef ? null : "codeme");
+  // Ödeme: bir maaşın satırındaki "Öde"/"Avanstan düş" ile (hedefId) ya da
+  // genel "Ödeme Yap" ile. Genel ödeme aynı yöntemle ödenecek en eski maaşa
+  // yazılır. "Avanstan düş" (çalışan cebinden ödedi) maaşı kapatır ve
+  // çalışanın avans borcunu aynı tutar kadar azaltır; Kasa'dan para çıkmaz.
+  const odemeAc = (hedef, yontem) => {
+    setPanel("codeme");
     if (hedef) {
-      const y = maasYontemOf(hedef);
-      setPayForm({ date: bugunStr, amount: String(r2(kalanOf(hedef))), paymentMethod: y, accountId: hedef.hesapId || payForm.accountId || ilkHesap, aciklama: "", hedefId: hedef.id });
+      const y = yontem || maasYontemOf(hedef);
+      const v = y === "mahsup" ? Math.min(kalanOf(hedef), Math.max(0, cariOz.avans)) : kalanOf(hedef);
+      const tarih = y === "mahsup" && hedef.maasV3 && String(hedef.date) <= bugunStr ? String(hedef.date) : bugunStr;
+      setPayForm({ date: tarih, amount: v > 0 ? String(r2(v)) : "", paymentMethod: y, accountId: hedef.hesapId || payForm.accountId || ilkHesap, aciklama: "", hedefId: hedef.id });
     } else {
-      const y = payForm.paymentMethod === "elden" ? "elden" : "hesaptan";
-      const v = y === "elden" ? cariOz.elden : cariOz.ayrim ? cariOz.hesaptan : Math.max(0, cariOz.bakiye);
-      setPayForm({ date: bugunStr, amount: v > 0 ? String(v) : "", paymentMethod: y, accountId: payForm.accountId || ilkHesap, aciklama: "", hedefId: null });
+      const y = yontem || (payForm.paymentMethod === "elden" ? "elden" : "hesaptan");
+      const v = y === "elden" ? cariOz.elden : y === "hesaptan" ? cariOz.hesaptan : Math.min(cariOz.elden, Math.max(0, cariOz.avans));
+      setPayForm({ date: bugunStr, amount: v > 0 ? String(r2(v)) : "", paymentMethod: y, accountId: payForm.accountId || ilkHesap, aciklama: "", hedefId: null });
     }
   };
   const cariOdemeKaydet = e => {
     e.preventDefault();
     const amt = r2(Number(payForm.amount));
     if (!(amt > 0)) return;
-    if (payForm.paymentMethod === "hesaptan" && !payForm.accountId) { alert("Hangi kasa/banka hesabından ödendiğini seç ya da 'Elden'i kullan."); return; }
+    const y = payForm.paymentMethod;
+    if (y === "hesaptan" && !payForm.accountId) { alert("Hangi kasa/banka hesabından ödendiğini seç ya da 'Elden'i kullan."); return; }
+    if (y === "mahsup" && amt > Math.max(0, cariOz.avans) + 0.001 && !window.confirm(`Çalışanın avans bakiyesi ${fmt(Math.max(0, cariOz.avans))}. ${fmt(amt)} düşülürse avans bakiyesi eksiye iner.\n\nDevam edilsin mi? (Ürün vb. borcu önce "Avans / Borç" ile kaydedebilirsin.)`)) return;
     const grup = uid();
-    const ek = payForm.paymentMethod === "mahsup" ? { grup, aciklama: String(payForm.aciklama || "").trim() || "Eczaneye olan borcu" } : { grup };
+    const ek = y === "mahsup" ? { grup, aciklama: String(payForm.aciklama || "").trim() || "Avanstan düşüldü" } : { grup };
     let kalan = amt;
-    const hedefler = payForm.hedefId ? empKayitlari.filter(t => t.id === payForm.hedefId) : payForm.paymentMethod === "mahsup" ? [] : acikMaaslar(payForm.paymentMethod);
+    const hedefler = payForm.hedefId ? empKayitlari.filter(t => t.id === payForm.hedefId)
+      : y === "mahsup" ? [...acikMaaslar("elden"), ...acikMaaslar("hesaptan")] : acikMaaslar(y);
+    const yazilacak = [];
     hedefler.forEach(t => {
       if (kalan <= 0.001) return;
       const k = r2(Math.min(kalan, kalanOf(t)));
       if (k <= 0.001) return;
-      editTx(t.id, { payments: [...(t.payments || []), odemeParcasi(payForm, k, ek)] });
+      yazilacak.push([t, k]);
       kalan = r2(kalan - k);
     });
-    if (kalan > 0.001) addTx(hareketKaydi(payForm.date || bugunStr, { payments: [odemeParcasi(payForm, kalan, ek)] }));
+    if (kalan > 0.001) {
+      if (y === "mahsup") { alert(`Avanstan düşülecek açık maaş ${fmt(r2(amt - kalan))}; fazlası düşülemez.`); return; }
+      if (!window.confirm(`Ödenecek maaştan ${fmt(kalan)} fazla ödüyorsun. Bu fazla kısım çalışana avans olarak yazılsın mı?`)) return;
+    }
+    yazilacak.forEach(([t, k]) => editTx(t.id, { payments: [...(t.payments || []), odemeParcasi(payForm, k, ek)] }));
+    if (kalan > 0.001) addTx(hareketKaydi(payForm.date || bugunStr, { payments: [odemeParcasi(payForm, kalan, { avans: true, avansGrup: grup, grup })] }));
     setPanel(null);
+  };
+  // Avanstan düş: açık elden maaşları avans bakiyesi kadar kapatır (tek tık).
+  const eldenAvanstanDus = () => {
+    const kullan = Math.min(cariOz.elden, Math.max(0, cariOz.avans));
+    if (!(kullan > 0.001)) return;
+    if (!window.confirm(`Elden ödenecek ${fmt(cariOz.elden)} maaşın ${fmt(kullan)} kadarı çalışanın avansından düşülsün mü?\nAvans bakiyesi ${fmt(cariOz.avans)} → ${fmt(r2(cariOz.avans - kullan))}. Kasa/Banka'dan para çıkmaz.`)) return;
+    let kalan = kullan;
+    // Her maaş kendi tarihinde avanstan düşülmüş sayılır (hareketlerde sırası doğru görünsün).
+    acikMaaslar("elden").forEach(t => {
+      if (kalan <= 0.001) return;
+      const k = r2(Math.min(kalan, kalanOf(t)));
+      if (k <= 0.001) return;
+      const tarih = String(t.date || bugunStr) <= bugunStr ? String(t.date) : bugunStr;
+      editTx(t.id, { payments: [...(t.payments || []), odemeParcasi({ date: tarih, paymentMethod: "mahsup" }, k, { grup: uid(), aciklama: "Avanstan düşüldü" })] });
+      kalan = r2(kalan - k);
+    });
   };
   const cariAvansKaydet = e => {
     e.preventDefault();
     const amt = r2(Number(avansForm.amount));
     if (!(amt > 0)) return;
+    const borc = avansForm.paymentMethod === "borc";
     if (avansForm.paymentMethod === "hesaptan" && !avansForm.accountId) { alert("Avansın hangi hesaptan verildiğini seç ya da 'Elden'i kullan."); return; }
     const g = uid();
-    addTx(hareketKaydi(avansForm.date || bugunStr, { payments: [odemeParcasi(avansForm, amt, { avans: true, avansGrup: g, grup: g })] }));
+    const form = borc ? { ...avansForm, paymentMethod: "elden" } : avansForm;
+    addTx(hareketKaydi(avansForm.date || bugunStr, { payments: [odemeParcasi(form, amt, { avans: true, avansGrup: g, grup: g, ...(borc ? { borcKaydi: true } : {}), ...(String(avansForm.aciklama || "").trim() ? { aciklama: String(avansForm.aciklama).trim() } : {}) })] }));
     setPanel(null);
   };
   const cariPrimKaydet = e => {
@@ -6581,12 +6642,14 @@ function CalisanMaaslari({
   const cariAc = p => {
     if (p === "codeme") return odemeAc(null);
     setPanel(panel === p ? null : p);
-    if (p === "cavans") setAvansForm({ date: bugunStr, amount: "", paymentMethod: avansForm.paymentMethod || "elden", accountId: avansForm.accountId || ilkHesap });
+    if (p === "cavans") setAvansForm({ date: bugunStr, amount: "", paymentMethod: avansForm.paymentMethod === "borc" ? "elden" : avansForm.paymentMethod || "elden", accountId: avansForm.accountId || ilkHesap, aciklama: "" });
     if (p === "cprim") setPrimForm({ aciklama: "", tutar: "", tarih: bugunStr });
     if (p === "cmaas") maasFormAc(null);
   };
 
-  // Hesap hareketleri: maaşlar (+), primler (+), ödemeler/avans/kesinti (−)
+  // Hesap hareketleri: iki ayrı bakiye yürür — "Ödenecek maaş" (maaş, prim
+  // ekler; ödemeler düşer) ve "Avans" (verilen avans ekler; avanstan düşülen
+  // azaltır). Avans maaşı kendiliğinden kapatmaz.
   const cariHareketleri = (() => {
     if (!activeEmp) return [];
     const rows = [];
@@ -6599,49 +6662,57 @@ function CalisanMaaslari({
         if (mt > 0) rows.push({
           key: `${t.id}:m`, date: tarih, sira: 0, tur: "Maaş",
           aciklama: t.maasV3 ? t.maasAdi || "Maaş" : `${ayB(maasDonemOf(t))} maaşı`,
-          yontem: t.maasV3 ? (maasYontemOf(t) === "elden" ? "Elden" : "Hesaptan") + (t.sablonId ? " · her ay" : "") : null,
-          hak: mt, odeme: 0, durum: kal <= 0.001 ? "odendi" : od > 0.001 ? "kismi" : "bekliyor", kalan: kal, rec: t,
+          yontem: t.maasV3 ? (maasYontemOf(t) === "elden" ? "Elden ödenecek" : "Hesaptan ödenecek") + (t.sablonId ? " · her ay" : "") : null,
+          tutar: mt, dOd: mt, dAv: 0, durum: kal <= 0.001 ? "odendi" : od > 0.001 ? "kismi" : "bekliyor", kalan: kal, rec: t,
           sil: { tip: "maas", recId: t.id }
         });
       }
-      (t.primler || []).forEach(pr => rows.push({ key: `${t.id}:p:${pr.id}`, date: pr.tarih || String(t.date), sira: 1, tur: "Prim", aciklama: pr.aciklama || "Prim", hak: Number(pr.tutar || 0), odeme: 0, sil: { tip: "prim", recId: t.id, primId: pr.id } }));
+      (t.primler || []).forEach(pr => rows.push({ key: `${t.id}:p:${pr.id}`, date: pr.tarih || String(t.date), sira: 1, tur: "Prim", aciklama: pr.aciklama || "Prim", tutar: Number(pr.tutar || 0), dOd: Number(pr.tutar || 0), dAv: 0, sil: { tip: "prim", recId: t.id, primId: pr.id } }));
     });
     const gruplar = new Map();
     empKayitlari.forEach(t => (t.payments || []).forEach(x => {
+      const a = Number(x.amount || 0);
+      const s = maasOdemeSinifi(t, x, bugunStr);
       const g = String(x.grup || x.avansGrup || x.id);
-      const v = gruplar.get(g);
-      if (v) { v.tutar += Number(x.amount || 0); if (String(x.date) < v.date) v.date = String(x.date); v.adlar.add(t.maasAdi || ""); }
-      else gruplar.set(g, { x, tutar: Number(x.amount || 0), date: String(x.date || t.date), adlar: new Set([t.maasTuru === "hareket" ? "" : t.maasV3 ? t.maasAdi || "" : `${ayB(maasDonemOf(t))} maaşı`]) });
+      const key = `${g}|${s.tur}`;
+      const v = gruplar.get(key);
+      if (v) { v.tutar += a; v.dOd += s.od * a; v.dAv += s.av * a; if (String(x.date) < v.date) v.date = String(x.date); if (t.maasAdi && t.maasTuru !== "hareket") v.adlar.add(t.maasAdi); }
+      else gruplar.set(key, { x, g, s, tutar: a, dOd: s.od * a, dAv: s.av * a, date: String(x.date || t.date), adlar: new Set(t.maasTuru !== "hareket" ? [t.maasV3 ? t.maasAdi || "Maaş" : `${ayB(maasDonemOf(t))} maaşı`] : []) });
     }));
-    gruplar.forEach((v, g) => {
-      const adlar = [...v.adlar].filter(Boolean);
-      rows.push({
-        key: `o:${g}`, date: v.date, sira: 2,
-        tur: v.x.avans ? "Avans" : v.x.paymentMethod === "mahsup" ? "Borçtan kesinti" : "Ödeme",
-        aciklama: v.x.avans ? "Avans" : v.x.paymentMethod === "mahsup" ? v.x.aciklama || "Eczaneye olan borcu" : adlar.length ? `${adlar.join(", ")} ödendi` : "Maaş ödemesi",
-        yontem: odemeYontemEtiket(v.x), hak: 0, odeme: r2(v.tutar), sil: { tip: "odeme", grup: g }
-      });
+    gruplar.forEach(v => {
+      const adlar = [...v.adlar].filter(Boolean).join(", ");
+      const x = v.x;
+      const aciklama = v.s.tur === "Avans" ? (x.borcKaydi ? `Borç kaydı${x.aciklama ? ` — ${x.aciklama}` : ""}` : x.aciklama ? `Avans — ${x.aciklama}` : "Avans verildi")
+        : v.s.tur === "Avanstan düşüldü" ? `${adlar || "Maaş"} avanstan düşüldü${x.aciklama && x.aciklama !== "Avanstan düşüldü" ? ` (${x.aciklama})` : ""}`
+        : v.s.tur === "Ön ödeme" ? "Ödeme (sonraki maaş için)"
+        : x.avans ? `${adlar || "Maaş"} — avanstan` : `${adlar || "Maaş"} ödendi`;
+      rows.push({ key: `o:${v.g}:${v.s.tur}`, date: v.date, sira: v.s.tur === "Avans" ? 3 : 2, tur: v.s.tur === "Ön ödeme" ? "Avans" : v.s.tur, aciklama, yontem: x.borcKaydi ? "Para çıkmadı" : odemeYontemEtiket(x), tutar: r2(v.tutar), dOd: r2(v.dOd), dAv: r2(v.dAv), sil: { tip: "odeme", grup: v.g } });
     });
     rows.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.sira - b.sira || a.key.localeCompare(b.key));
-    let bak = 0;
-    rows.forEach(r => { bak = r2(bak + r.hak - r.odeme); r.bakiye = bak; });
+    let od = 0, av = 0;
+    rows.forEach(r => { od = r2(od + r.dOd); av = r2(av + r.dAv); r.bOd = od; r.bAv = av; });
     return rows.reverse(); // en yeni üstte
   })();
 
   const cariDetayEl = !activeEmpObj ? React.createElement(EmptyState, { text: "Hesabını görmek için soldan bir çalışan seç." }) : (() => {
     const oz = cariOz;
-    const durumRenk = oz.bakiye > 0.001 ? C.ink : oz.bakiye < -0.001 ? C.amber : C.green;
-    const chip = (etiket, deger, renk, bg) => React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 2, background: bg, borderRadius: 10, padding: "9px 12px", minWidth: 150 } },
-      React.createElement("span", { style: { fontSize: 11, fontWeight: 600, color: C.muted, textTransform: "uppercase", letterSpacing: "0.04em" } }, etiket),
-      React.createElement("span", { className: "ecz-mono", style: { fontSize: 16, fontWeight: 700, color: renk } }, fmt(deger)));
-    const bakiyeKart = React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16, flexWrap: "wrap", background: C.paper, borderRadius: 14, padding: "16px 18px" } },
-      React.createElement("div", null,
-        React.createElement("div", { style: { fontSize: 11.5, fontWeight: 600, color: C.muted, textTransform: "uppercase", letterSpacing: "0.05em" } }, oz.bakiye < -0.001 ? "Avans bakiyesi" : "Bakiye"),
-        React.createElement("div", { className: "ecz-mono", style: { fontSize: 30, fontWeight: 700, color: durumRenk, lineHeight: 1.15, marginTop: 4 } }, fmt(Math.abs(oz.bakiye))),
-        React.createElement("div", { style: { fontSize: 12.5, color: C.muted, marginTop: 4 } }, oz.bakiye > 0.001 ? "çalışana ödenecek" : oz.bakiye < -0.001 ? "çalışana verilen avans — sonraki maaştan kendiliğinden düşülür" : "hesap kapalı — borç yok")),
-      oz.bakiye > 0.001 && oz.ayrim ? React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
-        oz.hesaptan > 0.001 ? chip("Hesaptan ödenecek", oz.hesaptan, C.green, C.greenSoft) : null,
-        oz.elden > 0.001 ? chip("Elden ödenecek", oz.elden, C.amber, C.amberSoft) : null) : null);
+    const kart = (baslik, tutar, renk, alt, ek) => React.createElement("div", { style: { flex: "1 1 260px", background: C.paper, borderRadius: 14, padding: "14px 16px", minWidth: 0 } },
+      React.createElement("div", { style: { fontSize: 11.5, fontWeight: 600, color: C.muted, textTransform: "uppercase", letterSpacing: "0.05em" } }, baslik),
+      React.createElement("div", { className: "ecz-mono", style: { fontSize: 26, fontWeight: 700, color: renk, lineHeight: 1.15, marginTop: 4 } }, fmt(Math.abs(tutar))),
+      React.createElement("div", { style: { fontSize: 12.5, color: C.muted, marginTop: 4 } }, alt), ek || null);
+    const mini = (etiket, deger, renk) => React.createElement("span", { style: { display: "inline-flex", gap: 6, alignItems: "baseline", fontSize: 12.5 } }, React.createElement("span", { style: { color: C.muted } }, etiket), React.createElement("b", { className: "ecz-mono", style: { color: renk } }, fmt(deger)));
+    const dusulebilir = Math.min(oz.elden, Math.max(0, oz.avans));
+    const bakiyeKart = React.createElement("div", null,
+      React.createElement("div", { style: { display: "flex", gap: 12, flexWrap: "wrap" } },
+        kart("Ödenecek maaş", oz.odenecek, oz.odenecek > 0.001 ? C.ink : C.green, oz.odenecek > 0.001 ? "çalışana ödenecek" : "ödenecek maaş yok",
+          oz.odenecek > 0.001 ? React.createElement("div", { style: { display: "flex", gap: 14, flexWrap: "wrap", marginTop: 8 } },
+            oz.hesaptan > 0.001 ? mini("Hesaptan", oz.hesaptan, C.green) : null,
+            oz.elden > 0.001 ? mini("Elden", oz.elden, C.amber) : null) : null),
+        kart("Avans bakiyesi", oz.avans, oz.avans > 0.001 ? C.amber : oz.avans < -0.001 ? C.red : C.green,
+          oz.avans > 0.001 ? "çalışana verilen avans — çalışanın sana borcu" : oz.avans < -0.001 ? "kayıtlı avanstan fazla düşülmüş" : "avans yok")),
+      dusulebilir > 0.001 ? React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 10, background: C.amberSoft, borderRadius: 10, padding: "10px 14px", fontSize: 13 } },
+        React.createElement("span", null, "Elden ödenecek ", React.createElement("b", { className: "ecz-mono" }, fmt(oz.elden)), " maaşın ", React.createElement("b", { className: "ecz-mono" }, fmt(dusulebilir)), " kadarı avanstan düşülebilir (çalışan cebinden ödedi)."),
+        React.createElement("button", { type: "button", onClick: eldenAvanstanDus, style: btn(C.amber, "#fff") }, "Avanstan düş")) : null);
 
     const gunu = d => `her ayın ${Number(String(d).slice(8, 10))}. günü`;
     const sureMetni = sb => `${fmtDate(sb.baslangic)} – ${sb.bitis ? fmtDate(sb.bitis) : "süresiz"}`;
@@ -6662,7 +6733,7 @@ function CalisanMaaslari({
     const aksiyon = React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 16, flexWrap: "wrap" } },
       React.createElement("button", { type: "button", onClick: () => cariAc("cmaas"), style: btn(C.accent, "#fff") }, React.createElement(Plus, { size: 14 }), "Maaş oluştur"),
       React.createElement("button", { type: "button", onClick: () => cariAc("codeme"), style: btn(C.red, "#fff") }, "Ödeme Yap"),
-      React.createElement("button", { type: "button", onClick: () => cariAc("cavans"), style: ghostBtn({ color: C.amber, borderColor: C.amber }) }, "Avans Ver"),
+      React.createElement("button", { type: "button", onClick: () => cariAc("cavans"), style: ghostBtn({ color: C.amber, borderColor: C.amber }) }, "Avans / Borç"),
       React.createElement("button", { type: "button", onClick: () => cariAc("cprim"), style: ghostBtn() }, "Prim Ekle"));
 
     const formKutu = (onSubmit, bg, children) => React.createElement("form", { onSubmit, className: "fadein", style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 10, marginTop: 12, background: bg, borderRadius: 10, padding: 12, alignItems: "end" } }, ...children);
@@ -6670,18 +6741,13 @@ function CalisanMaaslari({
     const notEl = (txt, renk) => React.createElement("div", { key: "not", style: { gridColumn: "1 / -1", fontSize: 12, color: renk || C.muted } }, txt);
     const kutucuk = (label, checked, onChange, key) => React.createElement("label", { key, style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: C.ink, cursor: "pointer", height: 38 } },
       React.createElement("input", { type: "checkbox", checked: !!checked, onChange: e => onChange(e.target.checked), style: { width: 16, height: 16, accentColor: C.accent } }), label);
-    const sonraEl = (amt, isaret) => {
-      const yeni = r2(oz.bakiye + isaret * amt);
-      return React.createElement("div", { key: "sonra", style: { gridColumn: "1 / -1", background: C.card, borderRadius: 8, padding: "9px 12px", fontSize: 13 } },
-        "Bakiye ", React.createElement("b", { className: "ecz-mono" }, fmt(Math.abs(oz.bakiye))), oz.bakiye < -0.001 ? " avans" : " ödenecek", "  →  sonra ",
-        React.createElement("b", { className: "ecz-mono", style: { color: yeni > 0.001 ? C.ink : yeni < -0.001 ? C.amber : C.green } }, fmt(Math.abs(yeni))),
-        React.createElement("span", { style: { color: C.muted } }, yeni > 0.001 ? " ödenecek" : yeni < -0.001 ? " avans (sonraki maaştan düşülür)" : " — hesap kapanır"));
-    };
+    const sonraEl = (etiket, once, sonra) => React.createElement("div", { key: "sonra", style: { gridColumn: "1 / -1", background: C.card, borderRadius: 8, padding: "9px 12px", fontSize: 13 } },
+      etiket, " ", React.createElement("b", { className: "ecz-mono" }, fmt(once)), "  →  ", React.createElement("b", { className: "ecz-mono", style: { color: C.accent } }, fmt(sonra)));
 
     let formEl = null;
     if (panel === "cmaas") {
       const duzenle = !!maasForm.sablonId;
-      const setY = y => setMaasForm({ ...maasForm, yontem: y, tekrar: duzenle ? true : y === "hesaptan", odendi: duzenle ? false : y === "elden" });
+      const setY = y => setMaasForm({ ...maasForm, yontem: y });
       formEl = formKutu(cariMaasKaydet, C.accentSoft, [
         React.createElement("div", { key: "bas", style: { gridColumn: "1 / -1", fontSize: 13, fontWeight: 700, color: C.ink } }, duzenle ? "Tekrarlanan maaşı düzenle" : "Maaş oluştur — ", duzenle ? null : activeEmpObj.name),
         React.createElement(Field, { key: "y", label: "Nasıl ödenecek" }, React.createElement("select", { style: inputStyle, value: maasForm.yontem, onChange: e => setY(e.target.value) }, React.createElement("option", { value: "hesaptan" }, "Hesaptan"), React.createElement("option", { value: "elden" }, "Elden"))),
@@ -6698,35 +6764,39 @@ function CalisanMaaslari({
         notEl(duzenle
           ? `Değişiklik bundan sonra açılacak maaşlara uygulanır; geçmiş maaşlar değişmez. ${maasForm.bitis ? `Son maaş ${fmtDate(maasForm.bitis)} tarihine kadar açılır.` : "Bitiş tarihi yok — süresiz tekrarlanır."}`
           : [maasForm.tekrar ? `${fmtDate(maasForm.tarih || bugunStr)} tarihinden ${maasForm.bitis ? `${fmtDate(maasForm.bitis)} tarihine kadar` : "itibaren süresiz (bitiş tarihini boş bırakırsan süresiz olur)"} her ayın ${Number(String(maasForm.tarih || bugunStr).slice(8, 10))}. günü bu maaş kendiliğinden eklenir; günü gelince "Ödenecek" olarak görünür ve hatırlatılır.` : "Tek seferlik maaş.",
-             maasForm.odendi ? ` Kaydedince ödenmiş sayılır${maasForm.yontem === "hesaptan" ? " (seçilen hesaptan çıkar)" : " (elden)"}.` : " Ödenecek olarak eklenir; ödeyince yanındaki \"Öde\"ye basarsın."].join(""))
+             maasForm.odendi ? ` Kaydedince ödenmiş sayılır${maasForm.yontem === "hesaptan" ? " (seçilen hesaptan çıkar)" : " (elden)"}.` : maasForm.yontem === "elden" ? " Ödenecek olarak eklenir; elden verince \"Öde\", avanstan kapatacaksan \"Avanstan düş\"." : " Ödenecek olarak eklenir; ödeyince yanındaki \"Öde\"ye basarsın."].join(""))
       ].filter(Boolean));
     } else if (panel === "codeme") {
       const amt = r2(Number(payForm.amount || 0));
       const hedef = payForm.hedefId ? empKayitlari.find(t => t.id === payForm.hedefId) : null;
-      formEl = formKutu(cariOdemeKaydet, C.paper, [
+      const mahsup = payForm.paymentMethod === "mahsup";
+      formEl = formKutu(cariOdemeKaydet, mahsup ? C.amberSoft : C.paper, [
         hedef ? React.createElement("div", { key: "hd", style: { gridColumn: "1 / -1", fontSize: 13, fontWeight: 700, color: C.ink } }, `${hedef.maasV3 ? `${hedef.maasAdi || "Maaş"} · ${fmtDate(hedef.date)}` : `${ayB(maasDonemOf(hedef))} maaşı`} · kalan ${fmt(kalanOf(hedef))}`) : null,
-        React.createElement(Field, { key: "t", label: "Ödeme tarihi" }, React.createElement(TarihInput, { style: inputStyle, value: payForm.date, onChange: e => setPayForm({ ...payForm, date: e.target.value }) })),
+        React.createElement(Field, { key: "t", label: "Tarih" }, React.createElement(TarihInput, { style: inputStyle, value: payForm.date, onChange: e => setPayForm({ ...payForm, date: e.target.value }) })),
         React.createElement(Field, { key: "a", label: "Tutar (₺)" }, React.createElement(TutarInput, { style: inputStyle, placeholder: "0", value: payForm.amount, onChange: e => setPayForm({ ...payForm, amount: e.target.value }) })),
         React.createElement(Field, { key: "y", label: "Nasıl ödendi" }, React.createElement("select", { style: inputStyle, value: payForm.paymentMethod, onChange: e => {
           const y = e.target.value;
-          const v = hedef ? kalanOf(hedef) : y === "elden" ? oz.elden : y === "hesaptan" ? (oz.ayrim ? oz.hesaptan : Math.max(0, oz.bakiye)) : 0;
+          const v = hedef ? (y === "mahsup" ? Math.min(kalanOf(hedef), Math.max(0, oz.avans)) : kalanOf(hedef)) : y === "elden" ? oz.elden : y === "hesaptan" ? oz.hesaptan : Math.min(oz.elden, Math.max(0, oz.avans));
           setPayForm({ ...payForm, paymentMethod: y, amount: v > 0 ? String(r2(v)) : "" });
-        } }, React.createElement("option", { value: "hesaptan" }, "Hesaptan"), React.createElement("option", { value: "elden" }, "Elden"), React.createElement("option", { value: "mahsup" }, "Borcundan"))),
-        payForm.paymentMethod === "mahsup" ? React.createElement(Field, { key: "b", label: "Ne borcu" }, React.createElement("input", { style: inputStyle, placeholder: "Örn. ürün borcu", value: payForm.aciklama || "", onChange: e => setPayForm({ ...payForm, aciklama: e.target.value }) }))
+        } }, React.createElement("option", { value: "hesaptan" }, "Hesaptan"), React.createElement("option", { value: "elden" }, "Elden"), React.createElement("option", { value: "mahsup" }, "Avanstan düş (çalışan cebinden ödedi)"))),
+        mahsup ? React.createElement(Field, { key: "b", label: "Not (isteğe bağlı)" }, React.createElement("input", { style: inputStyle, placeholder: "Örn. ürün borcu", value: payForm.aciklama || "", onChange: e => setPayForm({ ...payForm, aciklama: e.target.value }) }))
           : payForm.paymentMethod === "hesaptan" ? hesapSec(payForm.accountId, v => setPayForm({ ...payForm, accountId: v })) : null,
-        React.createElement("button", { key: "k", type: "submit", style: btn(C.red, "#fff", { justifyContent: "center", height: 38 }) }, "Kaydet"),
-        amt > 0 ? sonraEl(amt, -1) : null,
-        payForm.paymentMethod === "mahsup" ? notEl("Çalışanın eczaneye olan borcu maaşından kesilir: bakiyeden düşer, Kasa/Banka'dan para çıkmaz.", C.accent) : null
+        React.createElement("button", { key: "k", type: "submit", style: btn(mahsup ? C.amber : C.red, "#fff", { justifyContent: "center", height: 38 }) }, "Kaydet"),
+        amt > 0 ? sonraEl("Ödenecek maaş", oz.odenecek, r2(Math.max(0, oz.odenecek - amt))) : null,
+        amt > 0 && mahsup ? sonraEl("Avans bakiyesi", oz.avans, r2(oz.avans - amt)) : null,
+        mahsup ? notEl("Maaşın bu kısmı çalışanın avansından düşülür: maaş ödenmiş olur, avans bakiyesi aynı tutar kadar azalır. Kasa/Banka'dan para çıkmaz.", C.amber) : null
       ].filter(Boolean));
     } else if (panel === "cavans") {
       const amt = r2(Number(avansForm.amount || 0));
       formEl = formKutu(cariAvansKaydet, C.amberSoft, [
-        React.createElement(Field, { key: "t", label: "Veriliş tarihi" }, React.createElement(TarihInput, { style: inputStyle, value: avansForm.date, onChange: e => setAvansForm({ ...avansForm, date: e.target.value }) })),
+        React.createElement(Field, { key: "t", label: "Tarih" }, React.createElement(TarihInput, { style: inputStyle, value: avansForm.date, onChange: e => setAvansForm({ ...avansForm, date: e.target.value }) })),
         React.createElement(Field, { key: "a", label: "Tutar (₺)" }, React.createElement(TutarInput, { style: inputStyle, placeholder: "0", value: avansForm.amount, onChange: e => setAvansForm({ ...avansForm, amount: e.target.value }) })),
-        React.createElement(Field, { key: "y", label: "Nasıl verildi" }, React.createElement("select", { style: inputStyle, value: avansForm.paymentMethod, onChange: e => setAvansForm({ ...avansForm, paymentMethod: e.target.value }) }, React.createElement("option", { value: "hesaptan" }, "Hesaptan"), React.createElement("option", { value: "elden" }, "Elden"))),
+        React.createElement(Field, { key: "y", label: "Nasıl verildi" }, React.createElement("select", { style: inputStyle, value: avansForm.paymentMethod, onChange: e => setAvansForm({ ...avansForm, paymentMethod: e.target.value }) }, React.createElement("option", { value: "hesaptan" }, "Hesaptan"), React.createElement("option", { value: "elden" }, "Elden"), React.createElement("option", { value: "borc" }, "Para çıkmadı (ürün vb. borç)"))),
         avansForm.paymentMethod === "hesaptan" ? hesapSec(avansForm.accountId, v => setAvansForm({ ...avansForm, accountId: v })) : null,
-        React.createElement("button", { key: "k", type: "submit", style: btn(C.amber, "#fff", { justifyContent: "center", height: 38 }) }, "Avansı Kaydet"),
-        amt > 0 ? sonraEl(amt, -1) : notEl("Avans çalışanın bakiyesinden düşülür.")
+        React.createElement(Field, { key: "d", label: "Not (isteğe bağlı)" }, React.createElement("input", { style: inputStyle, placeholder: avansForm.paymentMethod === "borc" ? "Örn. ürün borcu" : "Örn. ay ortası avans", value: avansForm.aciklama || "", onChange: e => setAvansForm({ ...avansForm, aciklama: e.target.value }) })),
+        React.createElement("button", { key: "k", type: "submit", style: btn(C.amber, "#fff", { justifyContent: "center", height: 38 }) }, "Kaydet"),
+        amt > 0 ? sonraEl("Avans bakiyesi", oz.avans, r2(oz.avans + amt)) : null,
+        notEl("Avans çalışanın borcu olarak yazılır, maaşı kendiliğinden kapatmaz. Maaş günü elden kısmı \"Avanstan düş\" ile bu borçtan düşersin.")
       ].filter(Boolean));
     } else if (panel === "cprim") {
       const amt = r2(Number(primForm.tutar || 0));
@@ -6735,38 +6805,41 @@ function CalisanMaaslari({
         React.createElement(Field, { key: "d", label: "Açıklama" }, React.createElement("input", { style: inputStyle, placeholder: "Örn. Bayram primi", value: primForm.aciklama, onChange: e => setPrimForm({ ...primForm, aciklama: e.target.value }) })),
         React.createElement(Field, { key: "a", label: "Tutar (₺)" }, React.createElement(TutarInput, { style: inputStyle, placeholder: "0", value: primForm.tutar, onChange: e => setPrimForm({ ...primForm, tutar: e.target.value }) })),
         React.createElement("button", { key: "k", type: "submit", style: btn(C.green, "#fff", { justifyContent: "center", height: 38 }) }, "Primi Ekle"),
-        amt > 0 ? sonraEl(amt, 1) : notEl("Prim bakiyeye eklenir (çalışana ödenecek tutar artar).")
+        amt > 0 ? sonraEl("Ödenecek maaş", oz.odenecek, r2(oz.odenecek + amt)) : notEl("Prim ödenecek maaşa eklenir.")
       ].filter(Boolean));
     }
 
     const rows = cariHareketleri;
-    const bakiyeHucre = b => React.createElement("span", { className: "ecz-mono", style: { fontWeight: 600, color: b > 0.001 ? C.ink : b < -0.001 ? C.amber : C.green, whiteSpace: "nowrap" } }, fmt(Math.abs(b)),
-      React.createElement("span", { style: { fontSize: 10.5, fontWeight: 600, color: C.muted, marginLeft: 5, fontFamily: "Urbanist, -apple-system, 'Segoe UI', sans-serif" } }, b > 0.001 ? "ödenecek" : b < -0.001 ? "avans" : ""));
-    const th = h => React.createElement("th", { key: h || "x", style: { padding: "8px 10px", fontSize: 11, textTransform: "uppercase", letterSpacing: "0.04em", color: C.muted, fontWeight: 600, textAlign: ["Hak ediş", "Verilen", "Bakiye"].includes(h) ? "right" : "left" } }, h);
+    const tutarRenk = r => r.tur === "Maaş" || r.tur === "Prim" ? C.ink : r.tur === "Avans" ? C.amber : r.tur === "Avanstan düşüldü" ? C.accent : C.green;
+    const bHucre = (b, pozEtiket, negEtiket, pozRenk) => React.createElement("span", { className: "ecz-mono", style: { fontWeight: 600, color: b > 0.001 ? pozRenk : b < -0.001 ? C.red : C.muted, whiteSpace: "nowrap" } }, fmt(Math.abs(b)),
+      Math.abs(b) > 0.001 ? React.createElement("span", { style: { fontSize: 10.5, fontWeight: 600, color: C.muted, marginLeft: 5, fontFamily: "Urbanist, -apple-system, 'Segoe UI', sans-serif" } }, b > 0 ? pozEtiket : negEtiket) : null);
+    const th = h => React.createElement("th", { key: h || "x", style: { padding: "8px 10px", fontSize: 11, textTransform: "uppercase", letterSpacing: "0.04em", color: C.muted, fontWeight: 600, textAlign: ["Tutar", "Ödenecek maaş", "Avans"].includes(h) ? "right" : "left", whiteSpace: "nowrap" } }, h);
     const td = (c, right, extra) => React.createElement("td", { style: { padding: "8px 10px", textAlign: right ? "right" : "left", verticalAlign: "top", ...(extra || {}) } }, c);
     const durumPill = r => {
       if (!r.durum) return null;
       const st = r.durum === "odendi" ? { l: "Ödendi", bg: C.greenSoft, fg: C.green } : r.durum === "kismi" ? { l: `Kısmi · ${fmt(r.kalan)} kaldı`, bg: C.amberSoft, fg: C.amber } : { l: "Ödenecek", bg: C.redSoft, fg: C.red };
       return React.createElement("span", { style: { marginLeft: 8, fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 20, background: st.bg, color: st.fg, whiteSpace: "nowrap" } }, st.l);
     };
+    const kucukBtn = (label, renk, onClick) => React.createElement("button", { type: "button", onClick, style: { border: "none", background: renk, color: "#fff", borderRadius: 6, padding: "3px 9px", fontSize: 11.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" } }, label);
     const hareketTablo = React.createElement("div", { style: { marginTop: 20 } },
       React.createElement("div", { style: { fontSize: 12, fontWeight: 600, color: C.muted, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 } }, "Hesap hareketleri ", React.createElement("span", { style: { textTransform: "none", letterSpacing: 0, fontWeight: 500 } }, "— en yeni üstte")),
       rows.length === 0 ? React.createElement("div", { style: { padding: "14px 0", fontSize: 13, color: C.muted } }, "Henüz hareket yok. \"Maaş oluştur\" ile başla.") :
       React.createElement("div", { style: { overflowX: "auto" } },
         React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 13 } },
-          React.createElement("thead", null, React.createElement("tr", { style: { background: C.paperDark } }, ["Tarih", "İşlem", "Açıklama", "Hak ediş", "Verilen", "Bakiye", ""].map(th))),
+          React.createElement("thead", null, React.createElement("tr", { style: { background: C.paperDark } }, ["Tarih", "İşlem", "Açıklama", "Tutar", "Ödenecek maaş", "Avans", ""].map(th))),
           React.createElement("tbody", null,
             rows.map(r => React.createElement("tr", { key: r.key, style: { borderTop: `1px solid ${C.paperDark}` } },
               td(fmtDate(r.date), false, { whiteSpace: "nowrap" }),
               td(React.createElement("span", { style: { fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 20, background: (turRenk[r.tur] || turRenk["Ödeme"])[0], color: (turRenk[r.tur] || turRenk["Ödeme"])[1], whiteSpace: "nowrap" } }, r.tur)),
               td(React.createElement(React.Fragment, null, React.createElement("span", null, r.aciklama), durumPill(r), r.yontem ? React.createElement("div", { style: { fontSize: 11, color: C.muted } }, r.yontem) : null)),
-              td(r.hak ? React.createElement("span", { className: "ecz-mono" }, fmt(r.hak)) : "", true),
-              td(r.odeme ? React.createElement("span", { className: "ecz-mono", style: { color: r.tur === "Avans" ? C.amber : r.tur === "Borçtan kesinti" ? C.accent : C.green, fontWeight: 600 } }, fmt(r.odeme)) : "", true),
-              td(bakiyeHucre(r.bakiye), true),
-              td(React.createElement("span", { style: { display: "inline-flex", gap: 8, alignItems: "center" } },
-                r.rec && r.kalan > 0.001 ? React.createElement("button", { type: "button", onClick: () => odemeAc(r.rec), style: { border: "none", background: C.red, color: "#fff", borderRadius: 6, padding: "3px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" } }, "Öde") : null,
+              td(React.createElement("span", { className: "ecz-mono", style: { color: tutarRenk(r), fontWeight: 600 } }, fmt(r.tutar)), true),
+              td(bHucre(r.bOd, "", "fazla", C.ink), true),
+              td(bHucre(r.bAv, "", "eksi", C.amber), true),
+              td(React.createElement("span", { style: { display: "inline-flex", gap: 6, alignItems: "center" } },
+                r.rec && r.kalan > 0.001 ? kucukBtn("Öde", C.red, () => odemeAc(r.rec)) : null,
+                r.rec && r.kalan > 0.001 && oz.avans > 0.001 ? kucukBtn("Avanstan düş", C.amber, () => odemeAc(r.rec, "mahsup")) : null,
                 r.sil ? smallIconBtn(() => cariSil(r.sil), "Sil", Trash2) : null), true, { whiteSpace: "nowrap" })))))),
-      rows.length ? React.createElement("div", { style: { fontSize: 11.5, color: C.muted, marginTop: 10 } }, "Hak ediş: çalışanın kazandığı (maaş, prim). Verilen: çalışana verdiğin para (maaş ödemesi, avans, borcundan kesinti). Bakiye “ödenecek” ise çalışana borçlusun; “avans” ise çalışana maaşından fazla verilmiş, sonraki maaştan düşülecek tutar.") : null);
+      rows.length ? React.createElement("div", { style: { fontSize: 11.5, color: C.muted, marginTop: 10 } }, "Ödenecek maaş: maaş ve prim ekler, ödemeler düşer. Avans: verdiğin avans/borç ekler, \"Avanstan düşüldü\" (çalışan cebinden ödedi) azaltır. Avans maaşı kendiliğinden kapatmaz.") : null);
 
     return React.createElement(React.Fragment, null,
       React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 10, marginBottom: 12, flexWrap: "wrap" } },
@@ -6826,7 +6899,7 @@ function GiderlerView({
   removeRecurringTemplate
 }) {
   const [subTab, setSubTab] = useState("genel");
-  const giderToplam = transactions.filter(t => t.type === "gider" && !t.isTransfer).reduce((s, t) => s + paidAmountOf(t), 0);
+  const giderToplam = transactions.filter(t => t.type === "gider" && !t.isTransfer).reduce((s, t) => s + nakitOdenenOf(t), 0);
   const gelirToplam = transactions.filter(t => t.type === "gelir" && !t.isTransfer).reduce((s, t) => s + paidAmountOf(t), 0);
   return /*#__PURE__*/React.createElement("div", {
     className: "fadein",
@@ -12808,14 +12881,14 @@ function App() {
     // v0.3: avans/kesinti maaşa bağlı değil; gecikmiş tutar çalışanın
     // bakiyesini aşamaz (avans verilmişse o kadar az görünür).
     if (CARI_GORUNUM) Object.keys(empArrearsMap).forEach(id => {
-      const b = calisanBakiyesi(transactions, id, todayD);
+      const b = calisanCari(transactions, id, todayD).odenecek;
       if (b <= 0.001) delete empArrearsMap[id];
       else empArrearsMap[id] = Math.min(empArrearsMap[id], b);
     });
     // v0.3: tekrarlanan maaşın günü geldi, henüz ödenmedi → hatırlatma
     if (CARI_GORUNUM) transactions.filter(t => t.giderTuru === "maas" && t.maasV3 && t.maasTuru !== "hareket" && !t.iptal && calisanIdleri.has(t.employeeId) && String(t.date) <= todayD && String(t.donem) === todayD.slice(0, 7) && kalanOf(t) > 0.001).forEach(t => {
       const emp = employees.find(e => e.id === t.employeeId);
-      const tutar = Math.min(kalanOf(t), calisanBakiyesi(transactions, t.employeeId, todayD));
+      const tutar = Math.min(kalanOf(t), calisanCari(transactions, t.employeeId, todayD).odenecek);
       if (tutar <= 0.001) return;
       list.push({ id: `maas-gunu-${t.id}`, tab: "giderler", level: "amber", message: `${emp ? emp.name : "Çalışan"} — ${t.maasAdi || "Maaş"} ödeme günü geldi: ${fmt(tutar)} ödenecek` });
     });
